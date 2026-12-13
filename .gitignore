@@ -1,0 +1,16 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# Blender autosaves/backups
+*.blend1
+*.blend2
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Claude Code local settings
+.claude/settings.local.json

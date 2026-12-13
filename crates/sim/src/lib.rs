@@ -1,0 +1,31 @@
+//! `hills-sim`: the authoritative game simulation.
+//!
+//! This crate owns all game rules (movement, slope speed, combat, elevation
+//! bonuses, projectiles, win conditions). It must stay free of rendering,
+//! networking, threads, wall-clock time and global RNG so it can be:
+//!
+//! - run by the server at a fixed tick rate,
+//! - run headless in tests and balance experiments,
+//! - stepped deterministically from a seed (useful for tests, not a network
+//!   requirement — see `docs/ARCHITECTURE.md`).
+//!
+//! See `docs/DESIGN.md` for the rules this crate implements.
+
+/// Simulation ticks per second. The server steps the sim at exactly this rate.
+pub const TICK_HZ: u32 = 20;
+
+/// Fixed timestep in seconds, derived from [`TICK_HZ`].
+pub const TICK_DT: f32 = 1.0 / TICK_HZ as f32;
+
+/// Units per side in the deathmatch mode.
+pub const UNITS_PER_SIDE: usize = 20;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_dt_matches_rate() {
+        assert!((TICK_DT * TICK_HZ as f32 - 1.0).abs() < 1e-6);
+    }
+}

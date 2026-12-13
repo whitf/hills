@@ -1,0 +1,22 @@
+[package]
+name = "hills-server"
+description = "Authoritative game server. A library (embeddable in the client for offline / listen-server play) plus a headless binary."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "hills-server"
+path = "src/main.rs"
+
+[dependencies]
+hills-sim.workspace = true
+hills-proto.workspace = true
+
+[lints]
+workspace = true

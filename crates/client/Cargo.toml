@@ -1,0 +1,20 @@
+[package]
+name = "hills-client"
+description = "Game client: window, rendering, input, UI, snapshot interpolation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hills"
+path = "src/main.rs"
+
+[dependencies]
+hills-sim.workspace = true
+hills-proto.workspace = true
+hills-server.workspace = true
+
+[lints]
+workspace = true
