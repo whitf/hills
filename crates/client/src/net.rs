@@ -1,0 +1,357 @@
+//! Snapshot buffering and interpolation (the clock model).
+//!
+//! Each snapshot's server time is `tick × TICK_DT` (computed in `f64`). On every arrival we take
+//! `offset_sample = arrival_local − server_time` and smooth it with an EMA,
+//! snapping on the first snapshot or when the error exceeds
+//! [`ClockParams::snap_threshold`]. The client renders at
+//! `render_server_time = (now_local − offset) − interp_delay` by
+//! interpolating the two snapshots that bracket it.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use glam::Vec2;
+use hills_proto::Snapshot;
+use hills_sim::{PlayerId, TICK_HZ, UnitId, unit::wrap_angle};
+
+#[derive(Clone, Debug)]
+pub struct ClockParams {
+    /// Snapshots kept.
+    pub capacity: usize,
+    /// EMA weight of each new offset sample.
+    pub alpha: f64,
+    /// Offset error beyond which the clock snaps (seconds).
+    pub snap_threshold: f64,
+    /// How far behind the estimated server time we render (seconds).
+    pub interp_delay: f64,
+}
+
+impl Default for ClockParams {
+    fn default() -> Self {
+        Self {
+            capacity: 16,
+            alpha: 0.1,
+            snap_threshold: 0.25,
+            interp_delay: 2.0 / TICK_HZ as f64,
+        }
+    }
+}
+
+/// One unit at render time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewUnit {
+    pub id: UnitId,
+    pub owner: PlayerId,
+    pub pos: Vec2,
+    pub facing: f32,
+}
+
+/// The interpolated world at one render time.
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    pub units: Vec<ViewUnit>,
+    /// Server time (seconds) this view shows.
+    pub server_time: f64,
+}
+
+pub struct SnapshotBuffer {
+    params: ClockParams,
+    /// Ordered by tick, oldest first.
+    snapshots: VecDeque<Snapshot>,
+    /// Local time zero: the first arrival.
+    epoch: Option<Instant>,
+    /// Smoothed `arrival_local − server_time` (seconds).
+    offset: f64,
+    /// The last render time handed out, so render time never goes backward
+    /// except when the clock snaps.
+    last_render_time: f64,
+    in_underrun: bool,
+    /// Times the render time ran past the newest snapshot.
+    pub underruns: u64,
+    /// Times the clock offset snapped.
+    pub snaps: u64,
+}
+
+fn server_time(tick: u32) -> f64 {
+    tick as f64 / TICK_HZ as f64
+}
+
+impl SnapshotBuffer {
+    pub fn new(params: ClockParams) -> Self {
+        Self {
+            params,
+            snapshots: VecDeque::new(),
+            epoch: None,
+            offset: 0.0,
+            last_render_time: f64::NEG_INFINITY,
+            in_underrun: false,
+            underruns: 0,
+            snaps: 0,
+        }
+    }
+
+    pub fn params(&self) -> &ClockParams {
+        &self.params
+    }
+
+    pub fn len(&self) -> usize {
+        self.snapshots.len()
+    }
+
+    pub fn latest(&self) -> Option<&Snapshot> {
+        self.snapshots.back()
+    }
+
+    fn local(&self, t: Instant) -> f64 {
+        self.epoch
+            .map_or(0.0, |e| t.saturating_duration_since(e).as_secs_f64())
+    }
+
+    /// Adds a snapshot that arrived at `arrival`. Duplicates and snapshots
+    /// older than the buffer are dropped.
+    pub fn push(&mut self, snapshot: Snapshot, arrival: Instant) {
+        if self.epoch.is_none() {
+            self.epoch = Some(arrival);
+        }
+        let sample = self.local(arrival) - server_time(snapshot.tick);
+        if self.snapshots.is_empty() || (sample - self.offset).abs() > self.params.snap_threshold {
+            self.offset = sample;
+            self.last_render_time = f64::NEG_INFINITY;
+            self.snaps += 1;
+        } else {
+            self.offset += self.params.alpha * (sample - self.offset);
+        }
+
+        let pos = self.snapshots.partition_point(|s| s.tick < snapshot.tick);
+        if self
+            .snapshots
+            .get(pos)
+            .is_some_and(|s| s.tick == snapshot.tick)
+        {
+            return;
+        }
+        if pos == 0 && self.snapshots.len() >= self.params.capacity {
+            return;
+        }
+        self.snapshots.insert(pos, snapshot);
+        while self.snapshots.len() > self.params.capacity {
+            self.snapshots.pop_front();
+        }
+    }
+
+    /// The server time to render at local time `now`.
+    pub fn render_time(&self, now: Instant) -> f64 {
+        (self.local(now) - self.offset) - self.params.interp_delay
+    }
+
+    /// How far the rendered time trails the newest snapshot.
+    pub fn lag(&self, now: Instant) -> Duration {
+        let latest = self.latest().map_or(0.0, |s| server_time(s.tick));
+        Duration::from_secs_f64((latest - self.render_time(now)).max(0.0))
+    }
+
+    /// The interpolated world at local time `now`.
+    pub fn sample(&mut self, now: Instant) -> View {
+        let (Some(oldest), Some(newest)) = (self.snapshots.front(), self.snapshots.back()) else {
+            return View::default();
+        };
+        let t = self.render_time(now).max(self.last_render_time);
+        self.last_render_time = t;
+
+        if t >= server_time(newest.tick) {
+            // Underrun: hold the newest state, don't extrapolate.
+            if t > server_time(newest.tick) && !self.in_underrun {
+                self.underruns += 1;
+            }
+            self.in_underrun = t > server_time(newest.tick);
+            return view_of(newest, server_time(newest.tick));
+        }
+        self.in_underrun = false;
+        if t <= server_time(oldest.tick) {
+            return view_of(oldest, server_time(oldest.tick));
+        }
+        // First snapshot newer than t; the one before it is at or before t.
+        let i = self.snapshots.partition_point(|s| server_time(s.tick) <= t);
+        let (a, b) = (&self.snapshots[i - 1], &self.snapshots[i]);
+        let (ta, tb) = (server_time(a.tick), server_time(b.tick));
+        let f = ((t - ta) / (tb - ta)) as f32;
+        let units = a
+            .units
+            .iter()
+            .map(|ua| match b.units.iter().find(|ub| ub.id == ua.id) {
+                Some(ub) => ViewUnit {
+                    id: ua.id,
+                    owner: ua.owner,
+                    pos: ua.pos.lerp(ub.pos, f),
+                    facing: lerp_angle(ua.facing, ub.facing, f),
+                },
+                None => ViewUnit {
+                    id: ua.id,
+                    owner: ua.owner,
+                    pos: ua.pos,
+                    facing: ua.facing,
+                },
+            })
+            .collect();
+        View {
+            units,
+            server_time: t,
+        }
+    }
+}
+
+/// The un-interpolated view of one snapshot.
+pub fn view_of(s: &Snapshot, server_time: f64) -> View {
+    View {
+        units: s
+            .units
+            .iter()
+            .map(|u| ViewUnit {
+                id: u.id,
+                owner: u.owner,
+                pos: u.pos,
+                facing: u.facing,
+            })
+            .collect(),
+        server_time,
+    }
+}
+
+/// Interpolates between headings along the shorter arc.
+pub fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
+    wrap_angle(a + wrap_angle(b - a) * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hills_proto::UnitSnapshot;
+    use std::f32::consts::PI;
+
+    fn snap(tick: u32, x: f32, facing: f32) -> Snapshot {
+        Snapshot {
+            tick,
+            units: vec![UnitSnapshot {
+                id: UnitId::new(0, 0),
+                owner: PlayerId(0),
+                pos: Vec2::new(x, 0.0),
+                facing,
+            }],
+        }
+    }
+
+    fn ms(n: f64) -> Duration {
+        Duration::from_secs_f64(n / 1000.0)
+    }
+
+    #[test]
+    fn steady_stream_interpolates_linearly() {
+        let t0 = Instant::now();
+        let mut buf = SnapshotBuffer::new(ClockParams::default());
+        // Unit moves 1 m per tick; snapshots arrive exactly every 50 ms.
+        for tick in 0..10 {
+            buf.push(snap(tick, tick as f32, 0.0), t0 + ms(50.0 * tick as f64));
+        }
+        // At local 475 ms, render time is 475 - 100 = 375 ms server, tick 7.5.
+        let v = buf.sample(t0 + ms(475.0));
+        assert!((v.server_time - 0.375).abs() < 1e-9);
+        assert!(
+            (v.units[0].pos.x - 7.5).abs() < 1e-4,
+            "{}",
+            v.units[0].pos.x
+        );
+        assert_eq!(buf.underruns, 0);
+        assert_eq!(buf.snaps, 1);
+        assert!((buf.lag(t0 + ms(475.0)).as_secs_f64() - 0.075).abs() < 1e-6);
+    }
+
+    #[test]
+    fn jittered_arrivals_render_monotonically() {
+        let t0 = Instant::now();
+        let mut buf = SnapshotBuffer::new(ClockParams::default());
+        // Deterministic ±15 ms jitter.
+        let jitter = |i: u32| ((i * 7919) % 31) as f64 - 15.0;
+        let mut next_tick = 0;
+        let mut last = f64::NEG_INFINITY;
+        for frame in 0..600 {
+            let now = 20.0 + frame as f64 * 4.0;
+            while 50.0 * next_tick as f64 + 20.0 + jitter(next_tick) <= now {
+                buf.push(snap(next_tick, next_tick as f32, 0.0), t0 + ms(now));
+                next_tick += 1;
+            }
+            let v = buf.sample(t0 + ms(now));
+            if !v.units.is_empty() {
+                assert!(v.server_time >= last, "went back at frame {frame}");
+                last = v.server_time;
+            }
+        }
+        assert_eq!(buf.snaps, 1);
+    }
+
+    #[test]
+    fn underrun_holds_the_last_state() {
+        let t0 = Instant::now();
+        let mut buf = SnapshotBuffer::new(ClockParams::default());
+        for tick in 0..4 {
+            buf.push(snap(tick, tick as f32, 0.0), t0 + ms(50.0 * tick as f64));
+        }
+        // Stream stops. Far past the last snapshot we still show tick 3.
+        let v = buf.sample(t0 + ms(1000.0));
+        assert_eq!(v.units[0].pos.x, 3.0);
+        assert_eq!(buf.underruns, 1);
+        buf.sample(t0 + ms(1100.0));
+        assert_eq!(buf.underruns, 1, "one underrun episode");
+        // Overrun: before the oldest snapshot, use the oldest.
+        let mut fresh = SnapshotBuffer::new(ClockParams::default());
+        fresh.push(snap(10, 10.0, 0.0), t0);
+        fresh.push(snap(11, 11.0, 0.0), t0 + ms(50.0));
+        assert_eq!(fresh.sample(t0).units[0].pos.x, 10.0);
+    }
+
+    #[test]
+    fn big_clock_jump_snaps_the_offset() {
+        let t0 = Instant::now();
+        let mut buf = SnapshotBuffer::new(ClockParams::default());
+        for tick in 0..5 {
+            buf.push(snap(tick, tick as f32, 0.0), t0 + ms(50.0 * tick as f64));
+        }
+        let before = buf.render_time(t0 + ms(250.0));
+        // The server restarts its tick counter far ahead (e.g. a long stall
+        // on our side, then a burst): the offset must snap, not drift.
+        buf.push(snap(400, 400.0, 0.0), t0 + ms(250.0));
+        assert_eq!(buf.snaps, 2);
+        let after = buf.render_time(t0 + ms(250.0));
+        assert!((after - (20.0 - 0.1)).abs() < 1e-6, "{before} -> {after}");
+    }
+
+    #[test]
+    fn small_offset_errors_are_smoothed() {
+        let t0 = Instant::now();
+        let mut buf = SnapshotBuffer::new(ClockParams::default());
+        buf.push(snap(0, 0.0, 0.0), t0);
+        // Arrives 20 ms late: offset moves 10% of the way.
+        buf.push(snap(1, 1.0, 0.0), t0 + ms(70.0));
+        assert_eq!(buf.snaps, 1);
+        let t = buf.render_time(t0 + ms(70.0));
+        assert!((t - (0.070 - 0.002 - 0.1)).abs() < 1e-9, "{t}");
+    }
+
+    #[test]
+    fn facing_interpolates_across_the_wrap() {
+        let a = PI - 0.1;
+        let b = -PI + 0.1;
+        let mid = lerp_angle(a, b, 0.5);
+        assert!((mid.abs() - PI).abs() < 1e-5, "{mid}");
+        let q = lerp_angle(a, b, 0.25);
+        assert!((q - (PI - 0.05)).abs() < 1e-5, "{q}");
+        assert!((lerp_angle(0.2, 0.6, 0.5) - 0.4).abs() < 1e-6);
+
+        let t0 = Instant::now();
+        let mut buf = SnapshotBuffer::new(ClockParams::default());
+        buf.push(snap(0, 0.0, a), t0);
+        buf.push(snap(1, 0.0, b), t0 + ms(50.0));
+        buf.push(snap(2, 0.0, b), t0 + ms(100.0));
+        let v = buf.sample(t0 + ms(125.0));
+        assert!((v.units[0].facing.abs() - PI).abs() < 1e-4);
+    }
+}

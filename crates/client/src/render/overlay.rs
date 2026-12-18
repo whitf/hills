@@ -1,0 +1,104 @@
+//! Terrain-conforming overlays: selection rings and move markers.
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Vec2, Vec3};
+use hills_sim::Terrain;
+
+use super::{DynamicBuffer, PipelineDesc, create_pipeline, shader};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct OverlayVertex {
+    pub pos: [f32; 3],
+    /// Linear RGBA, not premultiplied.
+    pub color: [f32; 4],
+}
+
+/// Overlays float this far above the terrain so they don't z-fight it.
+const LIFT: f32 = 0.08;
+const RING_SEGMENTS: usize = 24;
+
+/// Appends a flat ring (as triangles) that follows the terrain surface.
+pub fn ring(
+    out: &mut Vec<OverlayVertex>,
+    terrain: &Terrain,
+    center: Vec2,
+    radius: f32,
+    width: f32,
+    color: [f32; 4],
+) {
+    let point = |r: f32, i: usize| {
+        let a = i as f32 / RING_SEGMENTS as f32 * std::f32::consts::TAU;
+        let p = center + Vec2::from_angle(a) * r;
+        OverlayVertex {
+            pos: (terrain.surface_point(p) + Vec3::Y * LIFT).to_array(),
+            color,
+        }
+    };
+    let (r0, r1) = ((radius - width * 0.5).max(0.0), radius + width * 0.5);
+    for i in 0..RING_SEGMENTS {
+        let (a, b, c, d) = (
+            point(r0, i),
+            point(r1, i),
+            point(r0, i + 1),
+            point(r1, i + 1),
+        );
+        out.extend_from_slice(&[a, b, c, c, b, d]);
+    }
+}
+
+pub struct OverlayRenderer {
+    pipeline: wgpu::RenderPipeline,
+    vertices: DynamicBuffer,
+}
+
+impl OverlayRenderer {
+    pub fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let module = shader!(device, "overlay.wgsl");
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<OverlayVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+        })];
+        let pipeline = create_pipeline(
+            device,
+            PipelineDesc {
+                label: "overlay",
+                layout,
+                module: &module,
+                buffers: &buffers,
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                polygon_mode: wgpu::PolygonMode::Fill,
+            },
+        );
+        Self {
+            pipeline,
+            vertices: DynamicBuffer::new(device, "overlay vertices", wgpu::BufferUsages::VERTEX),
+        }
+    }
+
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: &[OverlayVertex],
+    ) {
+        self.vertices.write(device, queue, vertices);
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass) {
+        if self.vertices.len() == 0 {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_vertex_buffer(0, self.vertices.slice());
+        pass.draw(0..self.vertices.len(), 0..1);
+    }
+}
