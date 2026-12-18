@@ -7,7 +7,7 @@ branch before work starts.
 | # | Milestone | Outcome |
 |---|---|---|
 | M0 | Project layout | Workspace, crate boundaries, design/architecture docs, CI. ✅ |
-| M1 | Scaffolding | Window + wgpu renderer, heightmap terrain with RTS camera, egui debug panel, server-in-a-thread over `LocalTransport`, placeholder units you can select and move. |
+| M1 | Scaffolding ([plan](plans/M1-scaffolding.md)) | Window + wgpu renderer, heightmap terrain with RTS camera, egui debug panel, server-in-a-thread over `LocalTransport`, placeholder units you can select and move. |
 | M2 | Hill mechanics & combat | Slope speed, ranged attacks, projectiles, elevation damage bonus, death, win condition. Live tuning UI. Headless tests for the formulas. |
 | M3 | Map content | Trees, water, ruins, buildings. Obstacle-aware, slope-weighted pathfinding. Real `.glb` models from Blender. Simple AI opponent for offline play. |
 | M4 | Networking | `renet` transport, snapshot encoding, interpolation, host/join/dedicated, connection UI. |
