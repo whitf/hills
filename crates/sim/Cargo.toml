@@ -8,6 +8,12 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+glam.workspace = true
+serde.workspace = true
+noise.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+log.workspace = true
 
 [lints]
 workspace = true

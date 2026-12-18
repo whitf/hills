@@ -1,6 +1,6 @@
 # M1 — Scaffolding
 
-**Branch:** `m1-scaffolding` (planning) · **Status:** planned, not started
+**Branch:** `m1-scaffolding` (planning) · **Status:** M1a in progress
 
 M1 ships as two pull requests:
 
@@ -121,8 +121,8 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 1 — `hills-sim` core types and terrain
 
-- [ ] `ids.rs`: `UnitId` (generational index), `PlayerId(u8)`, `Team` enum.
-- [ ] `terrain.rs`: `Terrain { size_cells, cell_size, heights: Vec<f32> }`.
+- [x] `ids.rs`: `UnitId` (generational index), `PlayerId(u8)`, `Team` enum.
+- [x] `terrain.rs`: `Terrain { size_cells, cell_size, heights: Vec<f32> }`.
   - `height_at(Vec2) -> f32` (bilinear), `gradient_at(Vec2) -> Vec2`,
     `normal_at(Vec2) -> Vec3`, `contains(Vec2)`, `bounds()`.
   - `TerrainParams` (serializable) and
@@ -136,14 +136,15 @@ Each phase ends compiling, tested and committed.
   - Tests: bilinear sampling at grid points and midpoints, gradient sign on
     a known slope, same seed → same hash, different seed → different hash,
     and rotational symmetry of heights (grid and off-grid points).
-- [ ] `stats.rs`: `UnitStats` with DESIGN.md start values (only `move_speed`
-  and `radius` are used in M1).
-- [ ] `command.rs`: `Command::{Move { units: Vec<UnitId>, target: Vec2 },
+- [x] `stats.rs`: `UnitStats` with DESIGN.md start values (only `move_speed`
+  and `radius` are used in M1). All tuning sits under one `SimConfig`
+  (`unit`, `movement`, `spawn`, `terrain`), which `Sim` holds as `config`.
+- [x] `command.rs`: `Command::{Move { units: Vec<UnitId>, target: Vec2 },
   Stop { units: Vec<UnitId> }}`. Serializable.
-- [ ] `unit.rs`: `Unit { id, owner, pos: Vec2, facing: f32, order: Order }`,
+- [x] `unit.rs`: `Unit { id, owner, pos: Vec2, facing: f32, order: Order }`,
   where `Order::{Idle, MoveTo(Vec2)}`. `facing` is the heading of the last
   non-zero velocity, so idle units keep their last facing.
-- [ ] `sim.rs`: `Sim { tick, terrain, units, rng, stats }`.
+- [x] `sim.rs`: `Sim { tick, terrain, units, rng, stats }`.
   - `Sim::new_deathmatch(seed)` spawns 20 units per team in two spawn
     blobs on opposite sides, facing the enemy. Team B's spawn positions are
     team A's rotated 180° about the map center (tested).
@@ -162,39 +163,40 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 2 — `hills-proto` messages
 
-- [ ] `pub use hills_sim::Command;`
-- [ ] `ClientMsg::{Hello { protocol_version, name }, Command(Command)}`.
-- [ ] `ServerMsg::{Welcome { player, team, terrain_seed, terrain_params,
+- [x] `pub use hills_sim::Command;`
+- [x] `ClientMsg::{Hello { protocol_version, name }, Command(Command)}`.
+- [x] `ServerMsg::{Welcome { player, team, terrain_seed, terrain_params,
   terrain_hash }, Snapshot(Snapshot)}`. The client regenerates the terrain
   and asserts the hash matches. In M1 a mismatch is a hard error; M4
   decides whether to fall back to sending the heightmap.
-- [ ] `Snapshot { tick: u32, units: Vec<UnitSnapshot> }` with
+- [x] `Snapshot { tick: u32, units: Vec<UnitSnapshot> }` with
   `UnitSnapshot { id, owner, pos: Vec2, facing }`.
-- [ ] All types `Serialize + Deserialize + Clone + Debug`, but no encoding
+- [x] All types `Serialize + Deserialize + Clone + Debug`, but no encoding
   yet.
 
 ### Phase 3 — `hills-server` loop and local transport
 
-- [ ] `transport.rs`: the server talks to "seats" through a small trait
+- [x] `transport.rs`: the server talks to "seats" through a small trait
   (`poll_incoming() -> Vec<(PlayerId, ClientMsg)>`,
   `send(PlayerId, ServerMsg)`). Implement `LocalTransport` with
   `std::sync::mpsc` and a matching client-side `LocalConnection` handle
   (`send(ClientMsg)`, `try_recv() -> Option<ServerMsg>`).
-- [ ] `server.rs`: `Server::new(config, transport)`. `Server::tick()` does
+- [x] `server.rs`: `Server::new(config, transport)`. `Server::tick()` does
   one tick's work: drain messages, apply commands, step the sim, broadcast
   the snapshot. `Server::run(shutdown)` wraps it in a fixed-rate loop:
   sleep until the next 50 ms deadline, catch up at most N ticks if behind
   then reset the deadline (no spiral), and warn when behind. Keeping
   `tick()` separate makes the server testable without sleeping.
-- [ ] `spawn_embedded(config) -> EmbeddedServer { handle, connections }`
+- [x] `spawn_embedded(config) -> EmbeddedServer { handle, connections }`
   for the client. Dropping it or calling `shutdown()` signals the loop and
   joins the thread.
-- [ ] Headless binary: `--seed <u64>` and `--ticks <N>` (exit after N ticks,
-  used in CI). Runs with no seats and logs the achieved tick rate.
-- [ ] Integration test: drive `Server::tick()` manually through
+- [x] Headless binary: `--seed <u64>` and `--ticks <N>` (exit after N ticks,
+  used in CI). Runs with no seats and logs the achieved tick rate (every
+  10 s when running without `--ticks`).
+- [x] Integration test: drive `Server::tick()` manually through
   `LocalTransport`, send `Hello` + `Move`, and assert that `Welcome` arrives
   and that later snapshots show the units at the target.
-- [ ] CI: add the `cargo run -p hills-server -- --ticks 20` smoke step.
+- [x] CI: add the `cargo run -p hills-server -- --ticks 20` smoke step.
 
 **M1a ends here.** Open a pull request, get it merged, then branch
 `m1b-client` from `master`.

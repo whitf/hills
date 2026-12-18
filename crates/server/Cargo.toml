@@ -15,6 +15,9 @@ name = "hills-server"
 path = "src/main.rs"
 
 [dependencies]
+log.workspace = true
+env_logger.workspace = true
+anyhow.workspace = true
 hills-sim.workspace = true
 hills-proto.workspace = true
 
