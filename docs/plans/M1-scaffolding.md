@@ -1,6 +1,6 @@
 # M1 — Scaffolding
 
-**Branch:** `m1-scaffolding` (planning) · **Status:** planned, not started
+**Branch:** `m1-scaffolding` (planning) · **Status:** M1a in progress
 
 M1 ships as two pull requests:
 
@@ -121,8 +121,8 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 1 — `hills-sim` core types and terrain
 
-- [ ] `ids.rs`: `UnitId` (generational index), `PlayerId(u8)`, `Team` enum.
-- [ ] `terrain.rs`: `Terrain { size_cells, cell_size, heights: Vec<f32> }`.
+- [x] `ids.rs`: `UnitId` (generational index), `PlayerId(u8)`, `Team` enum.
+- [x] `terrain.rs`: `Terrain { size_cells, cell_size, heights: Vec<f32> }`.
   - `height_at(Vec2) -> f32` (bilinear), `gradient_at(Vec2) -> Vec2`,
     `normal_at(Vec2) -> Vec3`, `contains(Vec2)`, `bounds()`.
   - `TerrainParams` (serializable) and
@@ -136,14 +136,15 @@ Each phase ends compiling, tested and committed.
   - Tests: bilinear sampling at grid points and midpoints, gradient sign on
     a known slope, same seed → same hash, different seed → different hash,
     and rotational symmetry of heights (grid and off-grid points).
-- [ ] `stats.rs`: `UnitStats` with DESIGN.md start values (only `move_speed`
-  and `radius` are used in M1).
-- [ ] `command.rs`: `Command::{Move { units: Vec<UnitId>, target: Vec2 },
+- [x] `stats.rs`: `UnitStats` with DESIGN.md start values (only `move_speed`
+  and `radius` are used in M1). All tuning sits under one `SimConfig`
+  (`unit`, `movement`, `spawn`, `terrain`), which `Sim` holds as `config`.
+- [x] `command.rs`: `Command::{Move { units: Vec<UnitId>, target: Vec2 },
   Stop { units: Vec<UnitId> }}`. Serializable.
-- [ ] `unit.rs`: `Unit { id, owner, pos: Vec2, facing: f32, order: Order }`,
+- [x] `unit.rs`: `Unit { id, owner, pos: Vec2, facing: f32, order: Order }`,
   where `Order::{Idle, MoveTo(Vec2)}`. `facing` is the heading of the last
   non-zero velocity, so idle units keep their last facing.
-- [ ] `sim.rs`: `Sim { tick, terrain, units, rng, stats }`.
+- [x] `sim.rs`: `Sim { tick, terrain, units, rng, stats }`.
   - `Sim::new_deathmatch(seed)` spawns 20 units per team in two spawn
     blobs on opposite sides, facing the enemy. Team B's spawn positions are
     team A's rotated 180° about the map center (tested).

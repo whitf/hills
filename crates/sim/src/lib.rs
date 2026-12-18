@@ -9,7 +9,25 @@
 //! - stepped deterministically from a seed (useful for tests, not a network
 //!   requirement — see `docs/ARCHITECTURE.md`).
 //!
+//! Coordinates: meters, Y-up. Ground-plane positions are `Vec2(x, z)`; a
+//! point's height comes from [`Terrain::height_at`].
+//!
 //! See `docs/DESIGN.md` for the rules this crate implements.
+
+pub mod command;
+pub mod ids;
+pub mod sim;
+pub mod stats;
+pub mod terrain;
+pub mod unit;
+
+pub use command::Command;
+pub use glam::{Vec2, Vec3};
+pub use ids::{PlayerId, Team, UnitId};
+pub use sim::Sim;
+pub use stats::{MovementTuning, SimConfig, SpawnParams, UnitStats};
+pub use terrain::{Terrain, TerrainParams};
+pub use unit::{Order, Unit};
 
 /// Simulation ticks per second. The server steps the sim at exactly this rate.
 pub const TICK_HZ: u32 = 20;
