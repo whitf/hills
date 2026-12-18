@@ -84,6 +84,10 @@ control groups (M5). Camera rotation.
 - **Pixels:** all input, picking and drag-box math uses **physical pixels**.
   Convert winit logical positions once at the input boundary.
 - **Camera yaw fixed** in M1. Pitch ~55°.
+- **Terrain has 180° rotational symmetry** about the map center:
+  `height_at(p) == height_at(2·center − p)`. Spawns are placed symmetrically
+  too, so neither side starts with a height advantage. Rotational, not
+  mirror, so the two flanks differ.
 
 ## Dependencies to add
 
@@ -125,11 +129,13 @@ Each phase ends compiling, tested and committed.
     `Terrain::generate_rolling_hills(seed, &TerrainParams)`: fBm Perlin
     from the `noise` crate, with a gentle overall shape (for example a low
     central ridge and flatter spawn areas). Target height range is roughly
-    0–20 m over a 256 m map.
+    0–20 m over a 256 m map. The result must have 180° rotational symmetry
+    (for example, sample noise at `p` and at `2·center − p` and average them).
   - `Terrain::content_hash() -> u64` (FNV or similar over the height bits),
     used later to check that client and server generated the same terrain.
   - Tests: bilinear sampling at grid points and midpoints, gradient sign on
-    a known slope, same seed → same hash, different seed → different hash.
+    a known slope, same seed → same hash, different seed → different hash,
+    and rotational symmetry of heights (grid and off-grid points).
 - [ ] `stats.rs`: `UnitStats` with DESIGN.md start values (only `move_speed`
   and `radius` are used in M1).
 - [ ] `command.rs`: `Command::{Move { units: Vec<UnitId>, target: Vec2 },
@@ -139,7 +145,8 @@ Each phase ends compiling, tested and committed.
   non-zero velocity, so idle units keep their last facing.
 - [ ] `sim.rs`: `Sim { tick, terrain, units, rng, stats }`.
   - `Sim::new_deathmatch(seed)` spawns 20 units per team in two spawn
-    blobs on opposite sides, facing the enemy.
+    blobs on opposite sides, facing the enemy. Team B's spawn positions are
+    team A's rotated 180° about the map center (tested).
   - `Sim::apply(PlayerId, &Command)` validates ownership (silently drops
     unowned or unknown ids and logs at debug level) and sets orders.
   - `Sim::step()` advances by `TICK_DT`. Units move toward their targets at

@@ -102,6 +102,10 @@ war exists. Deferred.
 | Ruins (low walls) | yes | no | Cover for movement only. |
 | Buildings | yes | yes | Hard cover. |
 
+Maps have **180° rotational symmetry** about the center, spawns included, so
+neither side starts with better high ground. (Rotational rather than mirror
+symmetry, so the left and right flanks play differently.)
+
 Projectiles are simulated objects with travel time. That makes them dodgeable
 and lets obstacles intercept them.
 
