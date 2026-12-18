@@ -1,0 +1,175 @@
+//! How the server talks to its seats.
+
+use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+
+use hills_proto::{ClientMsg, ServerMsg};
+use hills_sim::PlayerId;
+
+/// The server's view of its connections, one per seat.
+pub trait Transport: Send {
+    /// Everything that arrived since the last call, in arrival order.
+    fn poll_incoming(&mut self) -> Vec<(PlayerId, ClientMsg)>;
+    /// Sends to one seat. Messages to a seat that has gone away are dropped.
+    fn send(&mut self, to: PlayerId, msg: ServerMsg);
+}
+
+/// In-process transport over `std::sync::mpsc`: messages pass as values,
+/// with no encoding. Used for offline play and a listen server's own client.
+pub struct LocalTransport {
+    incoming: Receiver<(PlayerId, ClientMsg)>,
+    outgoing: HashMap<PlayerId, Sender<ServerMsg>>,
+}
+
+/// The client end of one [`LocalTransport`] seat.
+pub struct LocalConnection {
+    player: PlayerId,
+    to_server: Sender<(PlayerId, ClientMsg)>,
+    from_server: Receiver<ServerMsg>,
+}
+
+/// The other end of the connection has gone away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Disconnected;
+
+impl std::fmt::Display for Disconnected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("server disconnected")
+    }
+}
+
+impl std::error::Error for Disconnected {}
+
+impl LocalTransport {
+    /// A transport with one seat per player, and the matching client
+    /// handles in the same order.
+    pub fn new(seats: &[PlayerId]) -> (Self, Vec<LocalConnection>) {
+        let (to_server, incoming) = mpsc::channel();
+        let mut outgoing = HashMap::new();
+        let mut connections = Vec::with_capacity(seats.len());
+        for &player in seats {
+            let (tx, rx) = mpsc::channel();
+            assert!(
+                outgoing.insert(player, tx).is_none(),
+                "duplicate seat {player:?}"
+            );
+            connections.push(LocalConnection {
+                player,
+                to_server: to_server.clone(),
+                from_server: rx,
+            });
+        }
+        (Self { incoming, outgoing }, connections)
+    }
+}
+
+impl Transport for LocalTransport {
+    fn poll_incoming(&mut self) -> Vec<(PlayerId, ClientMsg)> {
+        // Every connection holds a sender, so `Disconnected` only means all
+        // clients are gone; either way there is nothing more to read.
+        self.incoming.try_iter().collect()
+    }
+
+    fn send(&mut self, to: PlayerId, msg: ServerMsg) {
+        let Some(tx) = self.outgoing.get(&to) else {
+            log::debug!("send to unknown seat {to:?} dropped");
+            return;
+        };
+        if tx.send(msg).is_err() {
+            log::info!("{to:?} disconnected");
+            self.outgoing.remove(&to);
+        }
+    }
+}
+
+impl LocalConnection {
+    /// The seat this connection plays as.
+    pub fn player(&self) -> PlayerId {
+        self.player
+    }
+
+    pub fn send(&self, msg: ClientMsg) -> Result<(), Disconnected> {
+        self.to_server
+            .send((self.player, msg))
+            .map_err(|_| Disconnected)
+    }
+
+    /// The next message from the server, if one is waiting.
+    pub fn try_recv(&self) -> Option<ServerMsg> {
+        self.try_recv_checked().ok().flatten()
+    }
+
+    /// Like [`try_recv`](Self::try_recv), but reports a server that has gone
+    /// away once its queued messages are drained.
+    pub fn try_recv_checked(&self) -> Result<Option<ServerMsg>, Disconnected> {
+        match self.from_server.try_recv() {
+            Ok(msg) => Ok(Some(msg)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(Disconnected),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hills_proto::Snapshot;
+
+    #[test]
+    fn messages_are_routed_by_seat() {
+        let (mut t, conns) = LocalTransport::new(&[PlayerId(0), PlayerId(1)]);
+        conns[1]
+            .send(ClientMsg::Hello {
+                protocol_version: 1,
+                name: "b".into(),
+            })
+            .unwrap();
+        conns[0]
+            .send(ClientMsg::Hello {
+                protocol_version: 1,
+                name: "a".into(),
+            })
+            .unwrap();
+        let got: Vec<_> = t.poll_incoming().into_iter().map(|(p, _)| p).collect();
+        assert_eq!(got, [PlayerId(1), PlayerId(0)]);
+        assert!(t.poll_incoming().is_empty());
+
+        let snap = ServerMsg::Snapshot(Snapshot {
+            tick: 4,
+            units: vec![],
+        });
+        t.send(PlayerId(1), snap.clone());
+        assert_eq!(conns[0].try_recv(), None);
+        assert_eq!(conns[1].try_recv(), Some(snap));
+    }
+
+    #[test]
+    fn disconnects_are_reported() {
+        let (mut t, mut conns) = LocalTransport::new(&[PlayerId(0), PlayerId(1)]);
+        drop(conns.remove(1));
+        // Sending to the departed seat is harmless.
+        t.send(
+            PlayerId(1),
+            ServerMsg::Snapshot(Snapshot {
+                tick: 0,
+                units: vec![],
+            }),
+        );
+        t.send(
+            PlayerId(1),
+            ServerMsg::Snapshot(Snapshot {
+                tick: 1,
+                units: vec![],
+            }),
+        );
+        drop(t);
+        assert_eq!(conns[0].try_recv_checked(), Err(Disconnected));
+        assert_eq!(
+            conns[0].send(ClientMsg::Hello {
+                protocol_version: 1,
+                name: "a".into()
+            }),
+            Err(Disconnected)
+        );
+    }
+}

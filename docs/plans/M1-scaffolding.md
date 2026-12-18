@@ -163,39 +163,40 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 2 — `hills-proto` messages
 
-- [ ] `pub use hills_sim::Command;`
-- [ ] `ClientMsg::{Hello { protocol_version, name }, Command(Command)}`.
-- [ ] `ServerMsg::{Welcome { player, team, terrain_seed, terrain_params,
+- [x] `pub use hills_sim::Command;`
+- [x] `ClientMsg::{Hello { protocol_version, name }, Command(Command)}`.
+- [x] `ServerMsg::{Welcome { player, team, terrain_seed, terrain_params,
   terrain_hash }, Snapshot(Snapshot)}`. The client regenerates the terrain
   and asserts the hash matches. In M1 a mismatch is a hard error; M4
   decides whether to fall back to sending the heightmap.
-- [ ] `Snapshot { tick: u32, units: Vec<UnitSnapshot> }` with
+- [x] `Snapshot { tick: u32, units: Vec<UnitSnapshot> }` with
   `UnitSnapshot { id, owner, pos: Vec2, facing }`.
-- [ ] All types `Serialize + Deserialize + Clone + Debug`, but no encoding
+- [x] All types `Serialize + Deserialize + Clone + Debug`, but no encoding
   yet.
 
 ### Phase 3 — `hills-server` loop and local transport
 
-- [ ] `transport.rs`: the server talks to "seats" through a small trait
+- [x] `transport.rs`: the server talks to "seats" through a small trait
   (`poll_incoming() -> Vec<(PlayerId, ClientMsg)>`,
   `send(PlayerId, ServerMsg)`). Implement `LocalTransport` with
   `std::sync::mpsc` and a matching client-side `LocalConnection` handle
   (`send(ClientMsg)`, `try_recv() -> Option<ServerMsg>`).
-- [ ] `server.rs`: `Server::new(config, transport)`. `Server::tick()` does
+- [x] `server.rs`: `Server::new(config, transport)`. `Server::tick()` does
   one tick's work: drain messages, apply commands, step the sim, broadcast
   the snapshot. `Server::run(shutdown)` wraps it in a fixed-rate loop:
   sleep until the next 50 ms deadline, catch up at most N ticks if behind
   then reset the deadline (no spiral), and warn when behind. Keeping
   `tick()` separate makes the server testable without sleeping.
-- [ ] `spawn_embedded(config) -> EmbeddedServer { handle, connections }`
+- [x] `spawn_embedded(config) -> EmbeddedServer { handle, connections }`
   for the client. Dropping it or calling `shutdown()` signals the loop and
   joins the thread.
-- [ ] Headless binary: `--seed <u64>` and `--ticks <N>` (exit after N ticks,
-  used in CI). Runs with no seats and logs the achieved tick rate.
-- [ ] Integration test: drive `Server::tick()` manually through
+- [x] Headless binary: `--seed <u64>` and `--ticks <N>` (exit after N ticks,
+  used in CI). Runs with no seats and logs the achieved tick rate (every
+  10 s when running without `--ticks`).
+- [x] Integration test: drive `Server::tick()` manually through
   `LocalTransport`, send `Hello` + `Move`, and assert that `Welcome` arrives
   and that later snapshots show the units at the target.
-- [ ] CI: add the `cargo run -p hills-server -- --ticks 20` smoke step.
+- [x] CI: add the `cargo run -p hills-server -- --ticks 20` smoke step.
 
 **M1a ends here.** Open a pull request, get it merged, then branch
 `m1b-client` from `master`.
