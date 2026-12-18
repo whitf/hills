@@ -1,13 +1,13 @@
 # M1 — Scaffolding
 
-**Branch:** `m1-scaffolding` (planning) · **Status:** M1a in review; M1b in progress
+**Branch:** `m1-scaffolding` (planning) · **Status:** M1a merged; M1b in progress
 
 M1 ships as two pull requests:
 
 | Part | Branch | Phases | Nature |
 |---|---|---|---|
 | **M1a** | `m1a-headless` | 1–3 | `sim`, `proto`, `server`. Fully headless and unit-tested. |
-| **M1b** | `m1b-client` | 4–7 | `client`: window, renderer, input, UI. Branches from `master` after M1a merges. (In practice, branched from `m1a-headless` early; rebase onto `master` once M1a merges.) |
+| **M1b** | `m1b-client` | 4–7 | `client`: window, renderer, input, UI. Branches from `master` after M1a merges. (In practice, branched from `m1a-headless` early; rebased onto `master` after M1a merged.) |
 
 ## Goal
 
@@ -202,7 +202,8 @@ Each phase ends compiling, tested and committed.
 - [x] CI: add the `cargo run -p hills-server -- --ticks 20` smoke step.
 
 **M1a ends here.** Open a pull request, get it merged, then branch
-`m1b-client` from `master`.
+`m1b-client` from `master`. *Merged into `master` directly (no PR); CI
+green on the merge commit.*
 
 ---
 
@@ -312,7 +313,7 @@ Each phase ends compiling, tested and committed.
   `RUST_LOG=hills=debug` show FPS and CPU time.*
 - [ ] Commit reference screenshots to `docs/screenshots/`. Update README
   status and tick off this plan. Confirm CI is green. *Screenshots, README
-  and plan done; CI pending the pull request.*
+  and plan done; CI pending on `m1b-client`.*
 
 ## Proposed file layout after M1
 
