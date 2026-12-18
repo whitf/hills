@@ -143,7 +143,6 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "hills-sim",
- "log",
  "serde",
 ]
 
