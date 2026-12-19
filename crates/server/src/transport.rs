@@ -134,10 +134,7 @@ mod tests {
         assert_eq!(got, [PlayerId(1), PlayerId(0)]);
         assert!(t.poll_incoming().is_empty());
 
-        let snap = ServerMsg::Snapshot(Snapshot {
-            tick: 4,
-            units: vec![],
-        });
+        let snap = ServerMsg::Snapshot(Snapshot::empty(4));
         t.send(PlayerId(1), snap.clone());
         assert_eq!(conns[0].try_recv(), None);
         assert_eq!(conns[1].try_recv(), Some(snap));
@@ -148,20 +145,8 @@ mod tests {
         let (mut t, mut conns) = LocalTransport::new(&[PlayerId(0), PlayerId(1)]);
         drop(conns.remove(1));
         // Sending to the departed seat is harmless.
-        t.send(
-            PlayerId(1),
-            ServerMsg::Snapshot(Snapshot {
-                tick: 0,
-                units: vec![],
-            }),
-        );
-        t.send(
-            PlayerId(1),
-            ServerMsg::Snapshot(Snapshot {
-                tick: 1,
-                units: vec![],
-            }),
-        );
+        t.send(PlayerId(1), ServerMsg::Snapshot(Snapshot::empty(0)));
+        t.send(PlayerId(1), ServerMsg::Snapshot(Snapshot::empty(1)));
         drop(t);
         assert_eq!(conns[0].try_recv_checked(), Err(Disconnected));
         assert_eq!(

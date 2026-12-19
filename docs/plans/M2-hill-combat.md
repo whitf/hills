@@ -1,7 +1,6 @@
 # M2 — Hill mechanics & combat
 
-**Branch:** `m2-hill-combat` (planning) · **Status:** decisions agreed;
-M2a in progress
+**Branch:** `m2-hill-combat` (planning) · **Status:** M2a done; M2b next
 
 M2 ships in two parts, the same way as M1:
 
@@ -123,36 +122,37 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 1 — slope speed
 
-- [ ] `stats.rs`: `SlopeTuning { uphill_penalty: 1.5, downhill_bonus: 0.5,
+- [x] `stats.rs`: `SlopeTuning { uphill_penalty: 1.5, downhill_bonus: 0.5,
   min_speed_mult: 0.4, max_speed_mult: 1.25 }` in `SimConfig` as `slope`.
-- [ ] `rules.rs` (new): `pub fn slope_speed_multiplier(grade, &SlopeTuning)`.
+- [x] `rules.rs` (new): `pub fn slope_speed_multiplier(grade, &SlopeTuning)`.
   Pure function, so the client can show it too.
-- [ ] `Sim::step`: the grade is `gradient_at(pos) · dir` (directional
-  derivative), so the multiplier applies to each step. Sampling at the
-  step's midpoint is more accurate; use it if the tests show drift.
-- [ ] Tests: formula at grade 0, ±0.2, and the clamps; a unit walking up a
+- [x] `Sim::step`: the grade is `gradient_at(pos) · dir` (directional
+  derivative), so the multiplier applies to each step. *Sampled at the
+  step's midpoint. `SimConfig::validate` also landed here, and
+  `Sim::from_units` (planned for Phase 3) was needed for these tests.*
+- [x] Tests: formula at grade 0, ±0.2, and the clamps; a unit walking up a
   constant 0.2 slope (built with `Terrain::from_fn`) takes the time the
   formula predicts (±1 tick); walking along a contour line is full speed.
 
 ### Phase 2 — orders, targeting and firing
 
-- [ ] `Command` gains `Attack { units, target: UnitId }`,
+- [x] `Command` gains `Attack { units, target: UnitId }`,
   `AttackMove { units, target: Vec2 }` and `Hold { units }`.
-- [ ] `Order` becomes `Idle | MoveTo(Vec2) | Attack(UnitId) |
+- [x] `Order` becomes `Idle | MoveTo(Vec2) | Attack(UnitId) |
   AttackMove(Vec2) | Hold`. Group offsets apply to `AttackMove` as to
   `MoveTo`.
-- [ ] `Unit` gains `hp: f32` and `cooldown: f32` (seconds until it can
+- [x] `Unit` gains `hp: f32` and `cooldown: f32` (seconds until it can
   fire again; counts down every tick, moving or not).
-- [ ] `CombatTuning { hit_slack: 0.4, full_bonus_height: 4.0,
+- [x] `CombatTuning { hit_slack: 0.4, full_bonus_height: 4.0,
   max_elevation_bonus: 0.25 }` in `SimConfig` as `combat`.
-- [ ] Targeting per decisions 2 and 7: a helper finds the nearest enemy
+- [x] Targeting per decisions 2 and 7: a helper finds the nearest enemy
   within range (2D, decision 1). Brute force is fine at 40 units.
-- [ ] Step order, documented in `sim.rs`: (1) resolve targets, (2) units
+- [x] Step order, documented in `sim.rs`: (1) resolve targets, (2) units
   that will fire this tick stop, everyone else moves, (3) separation and
   clamping, (4) fire, (5) advance projectiles and apply hits, (6) remove
   the dead, (7) check for the outcome. Facing turns toward the target when
   firing.
-- [ ] Tests: idle auto-acquire fires at the nearest enemy in range and
+- [x] Tests: idle auto-acquire fires at the nearest enemy in range and
   doesn't chase out of range; hold never moves; attack chases and goes
   idle when the target dies; attack-move stops to fight then resumes;
   cooldown counts down while moving; a unit never fires while it moved
@@ -160,51 +160,86 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 3 — projectiles, damage, death and the outcome
 
-- [ ] `projectile.rs`: `Projectile { id, owner, target: UnitId, pos: Vec3,
+- [x] `projectile.rs`: `Projectile { id, owner, target: UnitId, pos: Vec3,
   aim: Vec3, damage: f32 }`, in a `Vec` on `Sim` with generational ids.
   Launch from shooter's surface point plus a muzzle height (config), aimed
   at the target's surface point. Visual arcs are the client's business; the
   sim flies straight.
-- [ ] `rules.rs`: `pub fn elevation_damage(base, dh, &CombatTuning)`.
+- [x] `rules.rs`: `pub fn elevation_damage(base, dh, &CombatTuning)`.
   Decision 5: damage is fixed at launch.
-- [ ] Hit rule per decision 4. A projectile whose target no longer exists
+- [x] Hit rule per decision 4. A projectile whose target no longer exists
   is removed on arrival with no effect.
-- [ ] Death at `hp <= 0`: remove the unit, bump the generation so stale
+- [x] Death at `hp <= 0`: remove the unit, bump the generation so stale
   ids fail lookups (existing `UnitId` machinery).
-- [ ] `Outcome::{Ongoing, Won(Team), Draw}` on `Sim`. `Draw` when both
+- [x] `Outcome::{Ongoing, Won(Team), Draw}` on `Sim`. `Draw` when both
   sides die in the same tick. Once decided, the sim stops changing
   anything but `tick`.
-- [ ] `Event::{Fired { unit, projectile }, Hit { projectile, target,
+- [x] `Event::{Fired { unit, projectile }, Hit { projectile, target,
   damage }, Missed { projectile }, Died { unit }}`, cleared at the start of
   each step and readable after it.
-- [ ] Tests: formula values and clamps; a stationary target is hit after
+- [x] Tests: formula values and clamps; a stationary target is hit after
   `distance / projectile_speed` (±1 tick); a target that walks away
   sideways at full speed is missed; dead units vanish and their stale ids
   are rejected by `apply`; outcome detection, including the draw.
-- [ ] Scenario tests (`tests/scenarios.rs` in `sim`): high ground vs flat,
+- [x] Scenario tests (`tests/scenarios.rs` in `sim`): high ground vs flat,
   and flat vs flat (Done when, M2a item 6). Use `Terrain::from_fn` and a
   `Sim::from_units` constructor for tests and tools. These tests are the
   first real check of the tuning numbers; if high ground doesn't win
   convincingly, record the result in the plan rather than tweaking numbers
   silently.
 
+*Phases 2 and 3 landed in one commit: they share the new step loop. Notes:*
+
+- *`Event` and `Outcome` live in `projectile.rs` with `Projectile`.*
+- *Dead units are removed from the `Vec`. Unit ids are never reused within
+  a round, so stale ids fail lookups without a generation bump per death.
+  `Sim::restart()` (needed for Phase 4's `DebugRestart`) respawns with the
+  round number as the generation and keeps the tick counting, so clients'
+  clocks stay valid.*
+- *`CombatTuning` also holds `muzzle_height` (1.2 m) and `aim_height`
+  (0.9 m).*
+- *Cooldowns snap to zero below 1e-4 s, so a 1.5 s cooldown is exactly 30
+  ticks.*
+- *Combat tests are in `crates/sim/tests/combat.rs` (12 tests).*
+- *Scenario results with default tuning: **plateau 5–0 for the high side**
+  (all five survive), **flat ground a draw** (0–0). The high-ground effect
+  is strong: +25% against −25% means 8 hits to kill instead of 14. Not
+  tuned; worth watching in playtesting.*
+
 ### Phase 4 — proto and server
 
-- [ ] `UnitSnapshot` gains `hp` and `order_kind` (enough for the client
+- [x] `UnitSnapshot` gains `hp` and `order_kind` (enough for the client
   to show hold and attack-move). `Snapshot` gains `projectiles:
   Vec<ProjectileSnapshot { id, pos: Vec3, aim: Vec3 }>`, `events:
   Vec<Event>` and `outcome`. Bump `PROTOCOL_VERSION` to 2.
-- [ ] `ClientMsg::DebugSetConfig(SimConfig)`, and `ClientMsg::DebugRestart`
+- [x] `ClientMsg::DebugSetConfig(SimConfig)`, and `ClientMsg::DebugRestart`
   for the match-over button. Applied only when
   `ServerConfig::allow_debug`. The terrain section is ignored (terrain
   can't change mid-match). `Sim::set_config` validates (positive speeds,
   min ≤ max multipliers) and rejects bad values with a log message.
-- [ ] `--battle` flag for the headless binary (Done when, M2a item 8),
+- [x] `--battle` flag for the headless binary (Done when, M2a item 8),
   plus the CI step `cargo run -p hills-server -- --battle --ticks 6000` so
   it can't hang.
-- [ ] Integration tests: a snapshot shows HP dropping and a projectile in
+- [x] Integration tests: a snapshot shows HP dropping and a projectile in
   flight; `DebugSetConfig` is ignored when not allowed and applied when
   allowed.
+
+*Notes:*
+
+- *`DebugSetConfig` carries a `Box<SimConfig>`. `Snapshot::empty(tick)`
+  helps tests. `Server::apply_as` injects commands for tools (`--battle`)
+  with the same validation as the transport.*
+- *`--battle` runs unthrottled: a full 20v20 match takes about 55 ms of
+  wall time in a debug build. Matches last 55–75 s of game time.*
+- ***Symmetry finding.*** *With mirrored orders on the symmetric map, 40
+  seeds gave A 8, B 18 and 14 draws. Swapping the unit order changed
+  nothing (the sim doesn't depend on unit order). Swapping the spawn
+  corners flipped it to A 18, B 8, so the edge goes to whoever starts at
+  high `x`, not to a team. It comes from f32 rounding, which is coarser far
+  from the origin (positions near x≈220 against x≈36), and it only matters
+  when both sides give exactly mirrored orders. Real players won't, so it's
+  not fixed here. If it ever matters (replays, AI mirror tests), store
+  positions relative to the map center so both sides round alike.*
 
 **M2a ends here.** Merge into `master`, then branch `m2b-combat-client`.
 

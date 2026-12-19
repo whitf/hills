@@ -16,6 +16,8 @@
 
 pub mod command;
 pub mod ids;
+pub mod projectile;
+pub mod rules;
 pub mod sim;
 pub mod stats;
 pub mod terrain;
@@ -24,10 +26,11 @@ pub mod unit;
 pub use command::Command;
 pub use glam::{Vec2, Vec3};
 pub use ids::{PlayerId, Team, UnitId};
+pub use projectile::{Event, Outcome, Projectile, ProjectileId};
 pub use sim::Sim;
-pub use stats::{MovementTuning, SimConfig, SpawnParams, UnitStats};
+pub use stats::{CombatTuning, MovementTuning, SimConfig, SlopeTuning, SpawnParams, UnitStats};
 pub use terrain::{Terrain, TerrainParams};
-pub use unit::{Order, Unit};
+pub use unit::{Order, OrderKind, Unit};
 
 /// Simulation ticks per second. The server steps the sim at exactly this rate.
 pub const TICK_HZ: u32 = 20;

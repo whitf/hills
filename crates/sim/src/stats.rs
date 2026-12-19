@@ -11,12 +11,13 @@ use crate::terrain::TerrainParams;
 pub struct SimConfig {
     pub unit: UnitStats,
     pub movement: MovementTuning,
+    pub slope: SlopeTuning,
+    pub combat: CombatTuning,
     pub spawn: SpawnParams,
     pub terrain: TerrainParams,
 }
 
-/// The single stat block shared by all units. M1 uses only `move_speed` and
-/// `radius`.
+/// The single stat block shared by all units.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UnitStats {
     pub max_hp: f32,
@@ -102,5 +103,128 @@ impl Default for SpawnParams {
             spacing: 2.5,
             jitter: 0.3,
         }
+    }
+}
+
+/// How slope changes movement speed (DESIGN.md, "Slope affects movement
+/// speed"). See [`rules::slope_speed_multiplier`](crate::rules::slope_speed_multiplier).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SlopeTuning {
+    /// Speed lost per unit of uphill grade (rise over run).
+    pub uphill_penalty: f32,
+    /// Speed gained per unit of downhill grade.
+    pub downhill_bonus: f32,
+    pub min_speed_mult: f32,
+    pub max_speed_mult: f32,
+}
+
+impl Default for SlopeTuning {
+    fn default() -> Self {
+        Self {
+            uphill_penalty: 1.5,
+            downhill_bonus: 0.5,
+            min_speed_mult: 0.4,
+            max_speed_mult: 1.25,
+        }
+    }
+}
+
+/// Projectile and damage tuning (DESIGN.md, "Elevation affects damage").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CombatTuning {
+    /// A projectile hits if, when it lands, its target's center is within
+    /// `unit.radius + hit_slack` meters of the aim point (on the ground
+    /// plane). Otherwise it misses.
+    pub hit_slack: f32,
+    /// Height advantage (meters) that earns the full elevation bonus.
+    pub full_bonus_height: f32,
+    /// Largest damage bonus (and penalty) from elevation, as a fraction.
+    pub max_elevation_bonus: f32,
+    /// Projectiles launch this high above the shooter's feet (meters).
+    pub muzzle_height: f32,
+    /// ...and aim this high above the target's feet (meters).
+    pub aim_height: f32,
+}
+
+impl Default for CombatTuning {
+    fn default() -> Self {
+        Self {
+            hit_slack: 0.4,
+            full_bonus_height: 4.0,
+            max_elevation_bonus: 0.25,
+            muzzle_height: 1.2,
+            aim_height: 0.9,
+        }
+    }
+}
+
+impl SimConfig {
+    /// Checks the values the sim divides by or clamps with. Terrain and
+    /// spawn values are checked where they are used.
+    pub fn validate(&self) -> Result<(), String> {
+        let u = &self.unit;
+        let positive = [
+            ("unit.max_hp", u.max_hp),
+            ("unit.attack_range", u.attack_range),
+            ("unit.attack_cooldown", u.attack_cooldown),
+            ("unit.move_speed", u.move_speed),
+            ("unit.projectile_speed", u.projectile_speed),
+            ("unit.radius", u.radius),
+            ("combat.full_bonus_height", self.combat.full_bonus_height),
+            ("slope.min_speed_mult", self.slope.min_speed_mult),
+            ("slope.max_speed_mult", self.slope.max_speed_mult),
+        ];
+        for (name, v) in positive {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(format!("{name} must be positive, got {v}"));
+            }
+        }
+        let non_negative = [
+            ("unit.base_damage", u.base_damage),
+            ("slope.uphill_penalty", self.slope.uphill_penalty),
+            ("slope.downhill_bonus", self.slope.downhill_bonus),
+            ("combat.hit_slack", self.combat.hit_slack),
+            (
+                "combat.max_elevation_bonus",
+                self.combat.max_elevation_bonus,
+            ),
+            ("combat.muzzle_height", self.combat.muzzle_height),
+            ("combat.aim_height", self.combat.aim_height),
+        ];
+        for (name, v) in non_negative {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(format!("{name} must not be negative, got {v}"));
+            }
+        }
+        if self.slope.max_speed_mult < self.slope.min_speed_mult {
+            return Err("slope.max_speed_mult must be at least min_speed_mult".into());
+        }
+        if self.combat.max_elevation_bonus >= 1.0 {
+            return Err("combat.max_elevation_bonus must be below 1".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_valid() {
+        assert_eq!(SimConfig::default().validate(), Ok(()));
+    }
+
+    #[test]
+    fn bad_values_are_rejected() {
+        let mut c = SimConfig::default();
+        c.unit.move_speed = 0.0;
+        assert!(c.validate().is_err());
+        let mut c = SimConfig::default();
+        c.slope.max_speed_mult = 0.1;
+        assert!(c.validate().is_err());
+        let mut c = SimConfig::default();
+        c.combat.hit_slack = f32::NAN;
+        assert!(c.validate().is_err());
     }
 }

@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use hills_proto::{ClientMsg, PROTOCOL_VERSION, ServerMsg, Snapshot};
+use hills_proto::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Snapshot};
 use hills_sim::{PlayerId, Sim, SimConfig, TICK_HZ};
 
 use crate::transport::Transport;
@@ -16,6 +16,9 @@ pub struct ServerConfig {
     /// When the loop falls behind, it runs at most this many ticks back to
     /// back before giving up on the missed time.
     pub max_catch_up_ticks: u32,
+    /// Honor debug messages (live tuning, restart). On for the embedded
+    /// offline server, off for the dedicated server.
+    pub allow_debug: bool,
 }
 
 impl Default for ServerConfig {
@@ -24,6 +27,7 @@ impl Default for ServerConfig {
             seed: 0,
             sim: SimConfig::default(),
             max_catch_up_ticks: 5,
+            allow_debug: false,
         }
     }
 }
@@ -63,6 +67,12 @@ impl<T: Transport> Server<T> {
 
     pub fn sim(&self) -> &Sim {
         &self.sim
+    }
+
+    /// Applies a command as `player`, with the same validation as one that
+    /// arrived over the transport. For tools and tests (the `--battle` flag).
+    pub fn apply_as(&mut self, player: PlayerId, command: &Command) {
+        self.sim.apply(player, command);
     }
 
     /// One tick's work: handle messages, step the sim, send snapshots.
@@ -112,12 +122,20 @@ impl<T: Transport> Server<T> {
                     },
                 );
             }
-            ClientMsg::Command(command) => {
-                if self.clients.contains(&player) {
-                    self.sim.apply(player, &command);
-                } else {
-                    log::debug!("{player:?} sent a command before hello; dropped");
-                }
+            _ if !self.clients.contains(&player) => {
+                log::debug!("{player:?} sent a message before hello; dropped");
+            }
+            ClientMsg::Command(command) => self.sim.apply(player, &command),
+            ClientMsg::DebugSetConfig(_) | ClientMsg::DebugRestart if !self.config.allow_debug => {
+                log::warn!("{player:?} sent a debug message, but debug is off; ignored");
+            }
+            ClientMsg::DebugSetConfig(config) => match self.sim.set_config(*config) {
+                Ok(()) => log::info!("{player:?} changed the tuning"),
+                Err(e) => log::warn!("{player:?} sent invalid tuning: {e}"),
+            },
+            ClientMsg::DebugRestart => {
+                log::info!("{player:?} restarted the match");
+                self.sim.restart();
             }
         }
     }

@@ -5,18 +5,20 @@
 //! here; the same types travel over an in-process channel (offline / listen
 //! server) or a UDP connection (remote server).
 //!
-//! M1 defines the types only. Encoding (`postcard`) arrives with UDP in M4.
+//! Types only so far. Encoding (`postcard`) arrives with UDP in M4.
 //!
 //! See `docs/ARCHITECTURE.md` § Networking.
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 pub use hills_sim::Command;
-use hills_sim::{PlayerId, Sim, Team, TerrainParams, UnitId};
+use hills_sim::{
+    Event, OrderKind, Outcome, PlayerId, ProjectileId, Sim, SimConfig, Team, TerrainParams, UnitId,
+};
 
 /// Bumped whenever a message layout changes; client and server must match.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Client → server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -27,6 +29,12 @@ pub enum ClientMsg {
         name: String,
     },
     Command(Command),
+    /// Live tuning: replace the sim's config (its terrain section is
+    /// ignored). Only honored when the server allows debug messages, which
+    /// the embedded offline server does and the dedicated server doesn't.
+    DebugSetConfig(Box<SimConfig>),
+    /// Start the match over. Debug only, like `DebugSetConfig`.
+    DebugRestart,
 }
 
 /// Server → client.
@@ -50,6 +58,12 @@ pub enum ServerMsg {
 pub struct Snapshot {
     pub tick: u32,
     pub units: Vec<UnitSnapshot>,
+    pub projectiles: Vec<ProjectileSnapshot>,
+    /// What happened during this tick. Each snapshot carries only its own
+    /// tick's events, so a client must see every snapshot to see every
+    /// event.
+    pub events: Vec<Event>,
+    pub outcome: Outcome,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,9 +74,31 @@ pub struct UnitSnapshot {
     pub pos: Vec2,
     /// See [`hills_sim::Unit::facing`].
     pub facing: f32,
+    pub hp: f32,
+    pub order: OrderKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectileSnapshot {
+    pub id: ProjectileId,
+    pub owner: PlayerId,
+    pub pos: Vec3,
+    /// Where it will land.
+    pub aim: Vec3,
 }
 
 impl Snapshot {
+    /// A snapshot of an ongoing match with nothing in it.
+    pub fn empty(tick: u32) -> Self {
+        Self {
+            tick,
+            units: Vec::new(),
+            projectiles: Vec::new(),
+            events: Vec::new(),
+            outcome: Outcome::Ongoing,
+        }
+    }
+
     pub fn from_sim(sim: &Sim) -> Self {
         Self {
             tick: sim.tick(),
@@ -74,8 +110,22 @@ impl Snapshot {
                     owner: u.owner,
                     pos: u.pos,
                     facing: u.facing,
+                    hp: u.hp,
+                    order: u.order.kind(),
                 })
                 .collect(),
+            projectiles: sim
+                .projectiles()
+                .iter()
+                .map(|p| ProjectileSnapshot {
+                    id: p.id,
+                    owner: p.owner,
+                    pos: p.pos,
+                    aim: p.aim,
+                })
+                .collect(),
+            events: sim.events().to_vec(),
+            outcome: sim.outcome(),
         }
     }
 }
@@ -93,9 +143,10 @@ mod tests {
         assert_eq!(snap.units.len(), sim.units().len());
         for (s, u) in snap.units.iter().zip(sim.units()) {
             assert_eq!(
-                (s.id, s.owner, s.pos, s.facing),
-                (u.id, u.owner, u.pos, u.facing)
+                (s.id, s.owner, s.pos, s.facing, s.hp, s.order),
+                (u.id, u.owner, u.pos, u.facing, u.hp, u.order.kind())
             );
         }
+        assert_eq!(snap.outcome, Outcome::Ongoing);
     }
 }

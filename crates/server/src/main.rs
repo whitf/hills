@@ -1,19 +1,29 @@
 //! Headless dedicated server.
 //!
 //! ```text
-//! hills-server [--seed <u64>] [--ticks <N>]
+//! hills-server [--seed <u64>] [--ticks <N>] [--battle]
 //! ```
 //!
-//! M1 has no network transport yet, so the server runs with no seats: it
+//! There is no network transport yet, so the server runs with no seats: it
 //! steps the sim at the fixed rate and logs the achieved tick rate. With
 //! `--ticks` it exits after that many ticks (used in CI).
+//!
+//! `--battle` orders both armies to attack-move to the map center and runs
+//! as fast as it can (not in real time) until the match is decided, then
+//! logs the result. It exits with an error if the match is still undecided
+//! after `--ticks` ticks (default 6000, five minutes of game time). CI runs
+//! it to check that a full match ends.
 
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
-use hills_server::{LocalTransport, Server, ServerConfig};
+use hills_server::{LocalTransport, Server, ServerConfig, Transport};
+use hills_sim::{Command, Outcome, Team};
 
-const USAGE: &str = "usage: hills-server [--seed <u64>] [--ticks <N>]";
+const USAGE: &str = "usage: hills-server [--seed <u64>] [--ticks <N>] [--battle]";
+
+/// Tick limit for `--battle` without `--ticks`.
+const BATTLE_TICKS: u64 = 6000;
 
 /// Ticks between rate reports when running without `--ticks`.
 const REPORT_EVERY: u64 = 10 * hills_sim::TICK_HZ as u64;
@@ -21,12 +31,14 @@ const REPORT_EVERY: u64 = 10 * hills_sim::TICK_HZ as u64;
 struct Args {
     seed: u64,
     ticks: Option<u64>,
+    battle: bool,
 }
 
 fn parse_args() -> Result<Args> {
     let mut args = Args {
         seed: 0,
         ticks: None,
+        battle: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -39,6 +51,7 @@ fn parse_args() -> Result<Args> {
             "--ticks" => {
                 args.ticks = Some(value("--ticks")?.parse().context("--ticks must be a u64")?)
             }
+            "--battle" => args.battle = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -66,6 +79,10 @@ fn main() -> Result<()> {
         server.sim().terrain().content_hash()
     );
 
+    if args.battle {
+        return battle(&mut server, args.ticks.unwrap_or(BATTLE_TICKS));
+    }
+
     let never = AtomicBool::new(false);
     match args.ticks {
         Some(n) => {
@@ -82,6 +99,56 @@ fn main() -> Result<()> {
             let stats = server.run(&never, Some(REPORT_EVERY));
             log::info!("tick {}: {:.2} Hz", server.sim().tick(), stats.tick_rate());
         },
+    }
+    Ok(())
+}
+
+/// The `--battle` mode: both armies attack-move to the center; step as fast
+/// as possible until the match is decided or `limit` ticks have run.
+fn battle<T: Transport>(server: &mut Server<T>, limit: u64) -> Result<()> {
+    let center = server.sim().terrain().center();
+    for team in [Team::A, Team::B] {
+        let player = team.player();
+        let units = server
+            .sim()
+            .units()
+            .iter()
+            .filter(|u| u.owner == player)
+            .map(|u| u.id)
+            .collect();
+        server.apply_as(
+            player,
+            &Command::AttackMove {
+                units,
+                target: center,
+            },
+        );
+    }
+    let start = std::time::Instant::now();
+    for _ in 0..limit {
+        server.tick();
+        if server.sim().outcome() != Outcome::Ongoing {
+            break;
+        }
+    }
+    let sim = server.sim();
+    let survivors = |team: Team| {
+        sim.units()
+            .iter()
+            .filter(|u| u.owner == team.player())
+            .count()
+    };
+    let game_time = sim.tick() as f64 / hills_sim::TICK_HZ as f64;
+    let summary = format!(
+        "tick {} ({game_time:.1} s of game time, {:.2?} wall time), survivors A {} B {}",
+        sim.tick(),
+        start.elapsed(),
+        survivors(Team::A),
+        survivors(Team::B)
+    );
+    match sim.outcome() {
+        Outcome::Ongoing => bail!("battle undecided after {limit} ticks: {summary}"),
+        outcome => log::info!("battle over: {outcome:?} at {summary}"),
     }
     Ok(())
 }
