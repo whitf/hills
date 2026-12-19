@@ -31,27 +31,58 @@ impl InputState {
         self.cursor = Some(Vec2::new(x as f32, y as f32));
     }
 
-    /// Pan direction from the keyboard and screen edges: `x` right, `y` up,
+    /// Pan direction from the arrow keys and screen edges (letter keys are
+    /// orders: `A`, `S`, `H`): `x` right, `y` up,
     /// each component in -1..=1.
     pub fn pan(&self, viewport: Vec2, edge_px: f32) -> Vec2 {
         let held = |codes: &[KeyCode]| codes.iter().any(|c| self.keys.contains(c));
         let mut dir = Vec2::ZERO;
-        if held(&[KeyCode::KeyA, KeyCode::ArrowLeft]) {
+        if held(&[KeyCode::ArrowLeft]) {
             dir.x -= 1.0;
         }
-        if held(&[KeyCode::KeyD, KeyCode::ArrowRight]) {
+        if held(&[KeyCode::ArrowRight]) {
             dir.x += 1.0;
         }
-        if held(&[KeyCode::KeyW, KeyCode::ArrowUp]) {
+        if held(&[KeyCode::ArrowUp]) {
             dir.y += 1.0;
         }
-        if held(&[KeyCode::KeyS, KeyCode::ArrowDown]) {
+        if held(&[KeyCode::ArrowDown]) {
             dir.y -= 1.0;
         }
         if let (Some(c), true, None) = (self.cursor, self.focused, self.drag_start) {
             dir += edge_pan(c, viewport, edge_px);
         }
         dir.clamp(Vec2::NEG_ONE, Vec2::ONE)
+    }
+}
+
+/// What the next left click does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClickMode {
+    /// Select.
+    #[default]
+    Select,
+    /// `A` was pressed: the next left click attack-moves.
+    AttackMove,
+}
+
+impl ClickMode {
+    /// `A`: arm attack-move, if there's something to order.
+    pub fn arm(&mut self, has_selection: bool) {
+        if has_selection {
+            *self = ClickMode::AttackMove;
+        }
+    }
+
+    /// `Esc`, a right click or losing the selection. Returns whether
+    /// something was cancelled.
+    pub fn cancel(&mut self) -> bool {
+        std::mem::take(self) != ClickMode::Select
+    }
+
+    /// A left press. Returns the mode it acts in; attack-move is used up.
+    pub fn left_press(&mut self) -> ClickMode {
+        std::mem::take(self)
     }
 }
 
@@ -98,8 +129,32 @@ mod tests {
     #[test]
     fn keys_pan() {
         let mut input = InputState::default();
-        input.keys.insert(KeyCode::KeyW);
+        input.keys.insert(KeyCode::ArrowUp);
         input.keys.insert(KeyCode::ArrowRight);
         assert_eq!(input.pan(Vec2::new(100.0, 100.0), 6.0), Vec2::new(1.0, 1.0));
+    }
+
+    #[test]
+    fn attack_move_arms_fires_once_and_cancels() {
+        let mut m = ClickMode::default();
+        m.arm(false);
+        assert_eq!(m, ClickMode::Select, "nothing selected, nothing to arm");
+        m.arm(true);
+        assert_eq!(m.left_press(), ClickMode::AttackMove);
+        assert_eq!(m.left_press(), ClickMode::Select, "used up");
+        m.arm(true);
+        assert!(m.cancel());
+        assert!(!m.cancel());
+        assert_eq!(m.left_press(), ClickMode::Select);
+    }
+
+    #[test]
+    fn letter_keys_do_not_pan() {
+        let mut input = InputState::default();
+        input.keys.insert(KeyCode::KeyA);
+        input.keys.insert(KeyCode::KeyS);
+        assert_eq!(input.pan(Vec2::new(800.0, 600.0), 6.0), Vec2::ZERO);
+        input.keys.insert(KeyCode::ArrowLeft);
+        assert_eq!(input.pan(Vec2::new(800.0, 600.0), 6.0), Vec2::NEG_X);
     }
 }

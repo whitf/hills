@@ -18,7 +18,7 @@ use hills_sim::{
 };
 
 /// Bumped whenever a message layout changes; client and server must match.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Client → server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -49,6 +49,9 @@ pub enum ServerMsg {
         terrain_seed: u64,
         terrain_params: TerrainParams,
         terrain_hash: u64,
+        /// The match's tuning, for client-side readouts (damage multiplier
+        /// on hover, the tuning panel).
+        config: Box<SimConfig>,
     },
     Snapshot(Snapshot),
 }

@@ -1,4 +1,5 @@
-//! Terrain-conforming overlays: selection rings and move markers.
+//! Overlays: terrain-conforming rings (selection, order markers) and
+//! camera-facing strips (projectiles, health bars).
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
@@ -45,6 +46,28 @@ pub fn ring(
         );
         out.extend_from_slice(&[a, b, c, c, b, d]);
     }
+}
+
+/// Appends a flat strip from `a` to `b`, `width` wide, turned about its
+/// own axis to face `eye`.
+pub fn strip(
+    out: &mut Vec<OverlayVertex>,
+    a: Vec3,
+    b: Vec3,
+    width: f32,
+    eye: Vec3,
+    color: [f32; 4],
+) {
+    let side = (b - a).cross(eye - (a + b) * 0.5).normalize_or_zero() * (width * 0.5);
+    if side == Vec3::ZERO {
+        return;
+    }
+    let v = |p: Vec3| OverlayVertex {
+        pos: p.to_array(),
+        color,
+    };
+    let (a0, a1, b0, b1) = (v(a - side), v(a + side), v(b - side), v(b + side));
+    out.extend_from_slice(&[a0, a1, b0, b0, a1, b1]);
 }
 
 pub struct OverlayRenderer {

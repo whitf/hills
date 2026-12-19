@@ -5,28 +5,37 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use glam::Vec2;
+use hills_proto::ClientMsg;
 use hills_server::{EmbeddedServer, ServerConfig, spawn_embedded};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::camera::Projector;
-use crate::debug_ui::{self, DebugStats, DebugToggles, FpsCounter};
+use crate::debug_ui::{self, DebugStats, DebugToggles, FpsCounter, TuningPanel};
 use crate::game::Game;
 use crate::gpu::{self, Gpu};
-use crate::input::{DRAG_THRESHOLD_PX, InputState};
+use crate::input::{ClickMode, DRAG_THRESHOLD_PX, InputState};
 use crate::render::{Renderer, Scene};
 use crate::selection::ScreenRect;
 
-pub fn run(seed: u64, vsync: bool) -> Result<()> {
+/// Window options from the command line.
+#[derive(Clone, Copy)]
+pub struct Options {
+    pub seed: u64,
+    pub vsync: bool,
+    /// Start with both armies attack-moving to the center.
+    pub battle: bool,
+}
+
+pub fn run(options: Options) -> Result<()> {
     let event_loop = EventLoop::new().context("opening the window system")?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App {
-        seed,
-        vsync,
+        options,
         running: None,
         error: None,
     };
@@ -38,8 +47,7 @@ pub fn run(seed: u64, vsync: bool) -> Result<()> {
 }
 
 struct App {
-    seed: u64,
-    vsync: bool,
+    options: Options,
     running: Option<Running>,
     error: Option<anyhow::Error>,
 }
@@ -60,6 +68,10 @@ struct Running {
     gpu: Gpu,
     window: Arc<Window>,
     input: InputState,
+    click_mode: ClickMode,
+    /// Whether the crosshair cursor is showing.
+    crosshair: bool,
+    tuning: TuningPanel,
     fps: FpsCounter,
     last_frame: Instant,
     _server: EmbeddedServer,
@@ -71,7 +83,7 @@ impl ApplicationHandler for App {
         if self.running.is_some() {
             return;
         }
-        match Running::new(event_loop, self.seed, self.vsync) {
+        match Running::new(event_loop, self.options) {
             Ok(r) => self.running = Some(r),
             Err(e) => {
                 self.error = Some(e);
@@ -110,7 +122,12 @@ impl ApplicationHandler for App {
 }
 
 impl Running {
-    fn new(event_loop: &ActiveEventLoop, seed: u64, vsync: bool) -> Result<Self> {
+    fn new(event_loop: &ActiveEventLoop, options: Options) -> Result<Self> {
+        let Options {
+            seed,
+            vsync,
+            battle,
+        } = options;
         let window = Arc::new(
             event_loop.create_window(
                 Window::default_attributes()
@@ -165,7 +182,11 @@ impl Running {
             ..ServerConfig::default()
         })?;
         let conns = std::mem::take(&mut server.connections);
-        let game = Game::connect(conns, || std::thread::sleep(Duration::from_millis(5)))?;
+        let mut game = Game::connect(conns, || std::thread::sleep(Duration::from_millis(5)))?;
+        if battle {
+            game.update_view(Instant::now());
+            game.order_battle()?;
+        }
 
         let renderer = Renderer::new(
             &gpu.device,
@@ -174,6 +195,7 @@ impl Running {
             &game.terrain,
             gpu.wireframe,
         );
+        let tuning = TuningPanel::new(&game.config);
         let egui_ctx = egui::Context::default();
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
@@ -208,6 +230,9 @@ impl Running {
                 focused: true,
                 ..Default::default()
             },
+            click_mode: ClickMode::default(),
+            crosshair: false,
+            tuning,
             fps: FpsCounter::default(),
             last_frame: Instant::now(),
             _server: server,
@@ -255,8 +280,8 @@ impl Running {
                 };
                 match event.state {
                     ElementState::Pressed if !egui_consumed => {
-                        if code == KeyCode::Escape {
-                            self.game.selection.clear();
+                        if !event.repeat {
+                            self.key_pressed(code);
                         }
                         self.input.keys.insert(code);
                     }
@@ -286,7 +311,14 @@ impl Running {
                 let over_ui = egui_consumed || self.egui_wants_pointer();
                 match (button, state) {
                     (MouseButton::Left, ElementState::Pressed) if !over_ui => {
-                        self.input.drag_start = Some(cursor);
+                        match self.click_mode.left_press() {
+                            ClickMode::AttackMove => {
+                                if let Some(g) = self.game.ground_at(&proj, cursor) {
+                                    self.game.order_attack_move(Vec2::new(g.x, g.z), now);
+                                }
+                            }
+                            ClickMode::Select => self.input.drag_start = Some(cursor),
+                        }
                     }
                     // Releases always end a drag, even over the UI.
                     (MouseButton::Left, ElementState::Released) => {
@@ -304,13 +336,39 @@ impl Running {
                         }
                     }
                     (MouseButton::Right, ElementState::Pressed) if !over_ui => {
-                        if let Some(ground) = self.game.ground_at(&proj, cursor) {
-                            self.game.order_move(Vec2::new(ground.x, ground.z), now);
-                        }
+                        self.right_click(&proj, cursor, now);
                     }
                     _ => {}
                 }
             }
+            _ => {}
+        }
+    }
+
+    /// A right click cancels an armed attack-move; otherwise it orders an
+    /// attack (on an enemy) or a move.
+    fn right_click(&mut self, proj: &Projector, cursor: Vec2, now: Instant) {
+        if !self.click_mode.cancel() {
+            self.game.order_right_click(proj, cursor, now);
+        }
+    }
+
+    /// Order and UI keys. Panning keys are read from `input.keys` each frame.
+    fn key_pressed(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Escape => {
+                if !self.click_mode.cancel() {
+                    self.game.selection.clear();
+                }
+            }
+            KeyCode::KeyA => self.click_mode.arm(!self.game.selection.ids().is_empty()),
+            KeyCode::KeyS => {
+                self.game.order_stop();
+            }
+            KeyCode::KeyH => {
+                self.game.order_hold();
+            }
+            KeyCode::F2 => self.tuning.open = !self.tuning.open,
             _ => {}
         }
     }
@@ -331,6 +389,24 @@ impl Running {
         game.camera.update(dt, pan, &game.terrain);
         game.update_view(now);
         let proj = Projector::new(&game.camera, viewport);
+        if game.selection.ids().is_empty() {
+            self.click_mode.cancel();
+        }
+        let crosshair = self.click_mode == ClickMode::AttackMove;
+        if crosshair != self.crosshair {
+            self.crosshair = crosshair;
+            self.window.set_cursor(if crosshair {
+                CursorIcon::Crosshair
+            } else {
+                CursorIcon::Default
+            });
+        }
+        // Hovering an enemy with units selected: their damage multiplier.
+        let hover = self
+            .input
+            .cursor
+            .and_then(|c| Some((c, game.enemy_at(&proj, c)?)))
+            .and_then(|(c, id)| Some((c, game.selection_bonus(id)?)));
 
         // UI.
         let cursor_ground = self.input.cursor.and_then(|c| game.ground_at(&proj, c));
@@ -351,7 +427,14 @@ impl Running {
                 let g = game.terrain.gradient_at(Vec2::new(p.x, p.z));
                 (p, g.length().atan().to_degrees())
             }),
+            projectiles: game.view.projectiles.len(),
+            slope_mult: cursor_ground
+                .and_then(|p| game.slope_multiplier_toward(Vec2::new(p.x, p.z))),
         };
+        let outcome = game.view.outcome;
+        let my_team = game.me().team();
+        let tuning = &mut self.tuning;
+        let (mut tuned, mut restart) = (None, false);
         let mut seat = game.active_seat();
         let seats = game.conns.len();
         let drag = self
@@ -373,8 +456,33 @@ impl Running {
                     wireframe_supported,
                     seat: &mut seat,
                     seats,
+                    tuning: &mut tuning.open,
                 },
             );
+            tuned = tuning.show(&ctx, &game.config);
+            restart = debug_ui::match_over(&ctx, outcome, my_team);
+            if let Some((cursor, bonus)) = hover {
+                let ppp = ctx.pixels_per_point();
+                let at = egui::pos2(cursor.x / ppp + 16.0, cursor.y / ppp + 8.0);
+                let pct = (bonus * 100.0).round() as i32;
+                let (text, color) = match pct {
+                    p if p > 0 => (
+                        format!("+{p}% damage"),
+                        egui::Color32::from_rgb(120, 255, 140),
+                    ),
+                    p if p < 0 => (
+                        format!("−{}% damage", -p),
+                        egui::Color32::from_rgb(255, 130, 110),
+                    ),
+                    _ => ("±0% damage".to_string(), egui::Color32::WHITE),
+                };
+                let painter = ctx.debug_painter();
+                let font = egui::FontId::proportional(15.0);
+                let galley = painter.layout_no_wrap(text, font, color);
+                let rect = egui::Rect::from_min_size(at, galley.size()).expand(4.0);
+                painter.rect_filled(rect, 3.0, egui::Color32::from_black_alpha(170));
+                painter.galley(at, galley, color);
+            }
             if let Some(rect) = drag {
                 // Physical pixels → egui points, only for drawing.
                 let ppp = ctx.pixels_per_point();
@@ -397,6 +505,14 @@ impl Running {
             }
         });
         game.set_active_seat(seat);
+        if let Some(config) = tuned {
+            game.send_debug(ClientMsg::DebugSetConfig(Box::new(config.clone())))?;
+            game.config = config;
+        }
+        if restart {
+            game.send_debug(ClientMsg::DebugRestart)?;
+            game.selection.clear();
+        }
         self.egui_state
             .handle_platform_output(&self.window, output.platform_output);
         let paint_jobs = self
@@ -450,7 +566,7 @@ impl Running {
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
         let mut encoder = device.create_command_encoder(&Default::default());
-        let (units, overlay) = self.game.scene(now);
+        let (units, overlay) = self.game.scene(now, self.game.camera.eye());
         self.renderer.draw(
             device,
             queue,

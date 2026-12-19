@@ -1,16 +1,17 @@
 //! Client-side game state, independent of the window: connections, the
 //! interpolated view, camera, selection and what to draw.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use glam::{Vec2, Vec3};
 use hills_proto::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
 use hills_server::LocalConnection;
-use hills_sim::{Command, PlayerId, Team, Terrain, UnitId};
+use hills_sim::{Command, Event, PlayerId, ProjectileId, SimConfig, Team, Terrain, UnitId, rules};
 
 use crate::camera::{CameraParams, Projector, RtsCamera};
-use crate::net::{ClockParams, SnapshotBuffer, View};
+use crate::net::{ClockParams, SnapshotBuffer, View, ViewUnit};
 use crate::picking::{self, PickParams};
 use crate::render::{OverlayVertex, UnitInstance, overlay};
 use crate::selection::{ScreenRect, Selection};
@@ -19,8 +20,26 @@ use crate::selection::{ScreenRect, Selection};
 pub const TEAM_A_COLOR: [f32; 3] = [0.10, 0.28, 0.85];
 pub const TEAM_B_COLOR: [f32; 3] = [0.80, 0.12, 0.08];
 const RING_COLOR: [f32; 4] = [0.25, 1.0, 0.35, 0.9];
-const MARKER_COLOR: [f32; 3] = [1.0, 0.95, 0.4];
+const MOVE_COLOR: [f32; 3] = [1.0, 0.95, 0.4];
+const ATTACK_COLOR: [f32; 3] = [1.0, 0.25, 0.18];
 const MARKER_LIFETIME: Duration = Duration::from_millis(800);
+/// Dead units sink into the ground over this long.
+const DEATH_FADE: Duration = Duration::from_millis(600);
+const DEATH_SINK_M: f32 = 1.2;
+/// Hit units flash toward white for this long.
+const HIT_FLASH: Duration = Duration::from_millis(150);
+/// Projectile streak size (meters) and how high its cosmetic arc peaks, as
+/// a fraction of the flight's ground distance.
+const SHOT_LENGTH: f32 = 0.9;
+const SHOT_WIDTH: f32 = 0.12;
+const SHOT_ARC: f32 = 0.12;
+/// Health bars: height above the ground, width, thickness (meters).
+const BAR_HEIGHT: f32 = 2.4;
+const BAR_WIDTH: f32 = 1.6;
+const BAR_THICKNESS: f32 = 0.3;
+/// Projectile launch points are kept this many ticks after they were first
+/// seen (a flight is under a second).
+const SHOT_START_TTL_TICKS: u32 = 200;
 
 fn team_color(owner: PlayerId) -> [f32; 3] {
     match owner.team() {
@@ -29,9 +48,46 @@ fn team_color(owner: PlayerId) -> [f32; 3] {
     }
 }
 
-pub struct MoveMarker {
-    pub pos: Vec2,
+fn shot_color(owner: PlayerId) -> [f32; 4] {
+    match owner.team() {
+        Some(Team::B) => [1.0, 0.72, 0.45, 1.0],
+        _ => [0.65, 0.82, 1.0, 1.0],
+    }
+}
+
+/// Health bar fill: green when healthy, through yellow, to red.
+fn health_color(frac: f32) -> [f32; 4] {
+    let f = frac.clamp(0.0, 1.0);
+    [
+        (2.0 * (1.0 - f)).min(1.0),
+        (2.0 * f).min(1.0) * 0.85,
+        0.1,
+        1.0,
+    ]
+}
+
+/// Where an order marker is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MarkerKind {
+    /// A ring on the ground, in this color.
+    Ground(Vec2, [f32; 3]),
+    /// A ring around this unit, following it.
+    Unit(UnitId),
+}
+
+pub struct Marker {
+    pub kind: MarkerKind,
     pub born: Instant,
+}
+
+/// A unit that died, drawn sinking into the ground for a moment.
+struct Dying {
+    unit: ViewUnit,
+    born: Instant,
+}
+
+fn age(now: Instant, born: Instant, life: Duration) -> f32 {
+    now.saturating_duration_since(born).as_secs_f32() / life.as_secs_f32()
 }
 
 pub struct Game {
@@ -44,7 +100,14 @@ pub struct Game {
     pub view: View,
     pub camera: RtsCamera,
     pub selection: Selection,
-    pub markers: Vec<MoveMarker>,
+    pub markers: Vec<Marker>,
+    /// The match's tuning, as the server last confirmed or we last sent.
+    pub config: SimConfig,
+    dying: Vec<Dying>,
+    flashes: Vec<(UnitId, Instant)>,
+    /// Where each projectile was first seen and at which tick, for the
+    /// cosmetic arc.
+    shot_starts: HashMap<ProjectileId, (Vec3, u32)>,
     pub picking: PickParams,
     pub contours: bool,
     pub wireframe: bool,
@@ -88,6 +151,7 @@ impl Game {
             terrain_seed,
             terrain_params,
             terrain_hash,
+            config,
             ..
         })) = welcomes.first().cloned()
         else {
@@ -105,24 +169,38 @@ impl Game {
         }
         let start = terrain_params.spawn_center(Team::A) + Vec2::new(25.0, 0.0);
         let camera = RtsCamera::new(CameraParams::default(), start, 80.0, &terrain);
-        let mut buffer = SnapshotBuffer::new(ClockParams::default());
-        let now = Instant::now();
-        for s in early {
-            buffer.push(s, now);
-        }
-        Ok(Self {
+        let mut game = Self {
             terrain,
             conns,
             active: 0,
-            buffer,
+            buffer: SnapshotBuffer::new(ClockParams::default()),
             view: View::default(),
             camera,
             selection: Selection::default(),
             markers: Vec::new(),
+            config: *config,
+            dying: Vec::new(),
+            flashes: Vec::new(),
+            shot_starts: HashMap::new(),
             picking: PickParams::default(),
             contours: true,
             wireframe: false,
-        })
+        };
+        let now = Instant::now();
+        for s in early {
+            game.push(s, now);
+        }
+        Ok(game)
+    }
+
+    fn push(&mut self, s: hills_proto::Snapshot, now: Instant) {
+        for p in &s.projectiles {
+            self.shot_starts.entry(p.id).or_insert((p.pos, s.tick));
+        }
+        let tick = s.tick;
+        self.shot_starts
+            .retain(|_, (_, seen)| seen.saturating_add(SHOT_START_TTL_TICKS) >= tick);
+        self.buffer.push(s, now);
     }
 
     /// The player you're controlling.
@@ -145,10 +223,11 @@ impl Game {
     /// Drains every connection. Returns `false` once the server is gone.
     pub fn poll(&mut self, now: Instant) -> bool {
         let mut alive = true;
+        let mut snapshots = Vec::new();
         for (i, c) in self.conns.iter().enumerate() {
             loop {
                 match c.try_recv_checked() {
-                    Ok(Some(ServerMsg::Snapshot(s))) if i == 0 => self.buffer.push(s, now),
+                    Ok(Some(ServerMsg::Snapshot(s))) if i == 0 => snapshots.push(s),
                     Ok(Some(_)) => {}
                     Ok(None) => break,
                     Err(_) => {
@@ -158,12 +237,31 @@ impl Game {
                 }
             }
         }
+        for s in snapshots {
+            self.push(s, now);
+        }
         alive
     }
 
-    /// Refreshes the interpolated view and drops stale selection and markers.
+    /// Refreshes the interpolated view, starts effects for its new events,
+    /// and drops stale selection, markers and effects.
     pub fn update_view(&mut self, now: Instant) {
+        let prev = std::mem::take(&mut self.view);
         self.view = self.buffer.sample(now);
+        for e in &self.view.events {
+            match *e {
+                Event::Died { unit } => {
+                    if let Some(u) = prev.units.iter().find(|u| u.id == unit) {
+                        self.dying.push(Dying {
+                            unit: u.clone(),
+                            born: now,
+                        });
+                    }
+                }
+                Event::Hit { target, .. } => self.flashes.push((target, now)),
+                _ => {}
+            }
+        }
         self.prune(now);
     }
 
@@ -174,6 +272,69 @@ impl Game {
             .retain(|id| view.units.iter().any(|u| u.id == id && u.owner == me));
         self.markers
             .retain(|m| now.saturating_duration_since(m.born) < MARKER_LIFETIME);
+        self.dying
+            .retain(|d| now.saturating_duration_since(d.born) < DEATH_FADE);
+        self.flashes
+            .retain(|&(_, born)| now.saturating_duration_since(born) < HIT_FLASH);
+    }
+
+    /// Enemy units' ids and positions in the current view.
+    pub fn enemy_units(&self) -> impl Iterator<Item = (UnitId, Vec2)> + '_ {
+        let me = self.me();
+        self.view
+            .units
+            .iter()
+            .filter(move |u| u.owner != me)
+            .map(|u| (u.id, u.pos))
+    }
+
+    /// The enemy unit under the cursor.
+    pub fn enemy_at(&self, proj: &Projector, cursor: Vec2) -> Option<UnitId> {
+        picking::pick_unit(
+            proj,
+            &self.terrain,
+            cursor,
+            self.enemy_units(),
+            &self.picking,
+        )
+    }
+
+    /// The damage bonus (a fraction) your selected units would get against
+    /// `target`, averaged over the selection. `None` if nothing is selected
+    /// or the target isn't in view.
+    pub fn selection_bonus(&self, target: UnitId) -> Option<f32> {
+        let target = self.view.units.iter().find(|u| u.id == target)?;
+        let th = self.terrain.height_at(target.pos);
+        let bonuses: Vec<f32> = self
+            .view
+            .units
+            .iter()
+            .filter(|u| self.selection.contains(u.id))
+            .map(|u| {
+                rules::elevation_bonus(self.terrain.height_at(u.pos) - th, &self.config.combat)
+            })
+            .collect();
+        (!bonuses.is_empty()).then(|| bonuses.iter().sum::<f32>() / bonuses.len() as f32)
+    }
+
+    /// The speed multiplier for walking over the ground at `at`, in the
+    /// direction from the selection's centroid toward it.
+    pub fn slope_multiplier_toward(&self, at: Vec2) -> Option<f32> {
+        let selected: Vec<Vec2> = self
+            .own_units()
+            .filter(|(id, _)| self.selection.contains(*id))
+            .map(|(_, pos)| pos)
+            .collect();
+        if selected.is_empty() {
+            return None;
+        }
+        let centroid = selected.iter().sum::<Vec2>() / selected.len() as f32;
+        let dir = (at - centroid).normalize_or_zero();
+        if dir == Vec2::ZERO {
+            return None;
+        }
+        let grade = self.terrain.gradient_at(at).dot(dir);
+        Some(rules::slope_speed_multiplier(grade, &self.config.slope))
     }
 
     /// Your units' ids and positions in the current view.
@@ -215,27 +376,89 @@ impl Game {
         picking::pick_ground(&self.terrain, origin, dir, &self.picking)
     }
 
-    /// Orders the selected units to `target`. Returns `false` if nothing is
+    /// Sends a command for the selected units. Returns `false` if nothing is
     /// selected or the server is gone.
-    pub fn order_move(&mut self, target: Vec2, now: Instant) -> bool {
+    fn order(&mut self, make: impl FnOnce(Vec<UnitId>) -> Command) -> bool {
         if self.selection.ids().is_empty() {
             return false;
         }
-        let cmd = Command::Move {
-            units: self.selection.ids().to_vec(),
-            target,
-        };
-        if self.conns[self.active]
+        let cmd = make(self.selection.ids().to_vec());
+        self.conns[self.active]
             .send(ClientMsg::Command(cmd))
-            .is_err()
-        {
-            return false;
+            .is_ok()
+    }
+
+    fn mark(&mut self, kind: MarkerKind, now: Instant) {
+        self.markers.push(Marker { kind, born: now });
+    }
+
+    /// Right click: attack the enemy under the cursor, or move to the
+    /// ground under it.
+    pub fn order_right_click(&mut self, proj: &Projector, cursor: Vec2, now: Instant) -> bool {
+        if let Some(target) = self.enemy_at(proj, cursor) {
+            let sent = self.order(|units| Command::Attack { units, target });
+            if sent {
+                self.mark(MarkerKind::Unit(target), now);
+            }
+            return sent;
         }
-        self.markers.push(MoveMarker {
-            pos: target,
-            born: now,
-        });
-        true
+        match self.ground_at(proj, cursor) {
+            Some(g) => self.order_move(Vec2::new(g.x, g.z), now),
+            None => false,
+        }
+    }
+
+    pub fn order_move(&mut self, target: Vec2, now: Instant) -> bool {
+        let sent = self.order(|units| Command::Move { units, target });
+        if sent {
+            self.mark(MarkerKind::Ground(target, MOVE_COLOR), now);
+        }
+        sent
+    }
+
+    pub fn order_attack_move(&mut self, target: Vec2, now: Instant) -> bool {
+        let sent = self.order(|units| Command::AttackMove { units, target });
+        if sent {
+            self.mark(MarkerKind::Ground(target, ATTACK_COLOR), now);
+        }
+        sent
+    }
+
+    pub fn order_stop(&mut self) -> bool {
+        self.order(|units| Command::Stop { units })
+    }
+
+    pub fn order_hold(&mut self) -> bool {
+        self.order(|units| Command::Hold { units })
+    }
+
+    /// Every local seat orders all its units to attack-move to the map
+    /// center: a quick battle for testing, screenshots and `--battle`.
+    pub fn order_battle(&self) -> Result<()> {
+        let center = self.terrain.center();
+        for (seat, conn) in self.conns.iter().enumerate() {
+            let player = conn.player();
+            let units = self
+                .view
+                .units
+                .iter()
+                .filter(|u| u.owner == player)
+                .map(|u| u.id)
+                .collect();
+            self.send_as(
+                seat,
+                Command::AttackMove {
+                    units,
+                    target: center,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Sends a debug message (tuning, restart) on the active seat.
+    pub fn send_debug(&self, msg: ClientMsg) -> Result<()> {
+        Ok(self.conns[self.active].send(msg)?)
     }
 
     /// Sends a command as an arbitrary local seat (screenshot setup).
@@ -243,47 +466,104 @@ impl Game {
         Ok(self.conns[seat].send(ClientMsg::Command(cmd))?)
     }
 
-    /// Unit instances and overlay geometry for the current view.
-    pub fn scene(&self, now: Instant) -> (Vec<UnitInstance>, Vec<OverlayVertex>) {
-        let units = self
-            .view
-            .units
-            .iter()
-            .map(|u| {
-                UnitInstance::new(
-                    self.terrain.surface_point(u.pos),
-                    u.facing,
-                    team_color(u.owner),
-                )
-            })
-            .collect();
+    /// Unit instances and overlay geometry for the current view, with
+    /// camera-facing pieces turned toward `eye`.
+    pub fn scene(&self, now: Instant, eye: Vec3) -> (Vec<UnitInstance>, Vec<OverlayVertex>) {
+        let mut units = Vec::with_capacity(self.view.units.len() + self.dying.len());
+        for u in &self.view.units {
+            let mut color = team_color(u.owner);
+            if let Some(&(_, born)) = self.flashes.iter().rev().find(|(id, _)| *id == u.id) {
+                let k = 0.7 * (1.0 - age(now, born, HIT_FLASH)).clamp(0.0, 1.0);
+                color = color.map(|c| c + (1.0 - c) * k);
+            }
+            units.push(UnitInstance::new(
+                self.terrain.surface_point(u.pos),
+                u.facing,
+                color,
+            ));
+        }
+        for d in &self.dying {
+            let a = age(now, d.born, DEATH_FADE).clamp(0.0, 1.0);
+            let ground = self.terrain.surface_point(d.unit.pos) - Vec3::Y * (DEATH_SINK_M * a);
+            let color = team_color(d.unit.owner).map(|c| c * (1.0 - 0.7 * a));
+            units.push(UnitInstance::new(ground, d.unit.facing, color));
+        }
+
         let mut overlay = Vec::new();
-        let ring_radius = 0.9;
         for u in &self.view.units {
             if self.selection.contains(u.id) {
-                overlay::ring(
-                    &mut overlay,
-                    &self.terrain,
-                    u.pos,
-                    ring_radius,
-                    0.16,
-                    RING_COLOR,
-                );
+                overlay::ring(&mut overlay, &self.terrain, u.pos, 0.9, 0.16, RING_COLOR);
             }
         }
         for m in &self.markers {
-            let age =
-                now.saturating_duration_since(m.born).as_secs_f32() / MARKER_LIFETIME.as_secs_f32();
+            let age = age(now, m.born, MARKER_LIFETIME);
             let alpha = (1.0 - age).clamp(0.0, 1.0);
-            let [r, g, b] = MARKER_COLOR;
+            let (pos, radius, [r, g, b]) = match m.kind {
+                MarkerKind::Ground(pos, color) => (pos, 1.6 * (1.0 - 0.6 * age), color),
+                MarkerKind::Unit(id) => match self.view.units.iter().find(|u| u.id == id) {
+                    Some(u) => (u.pos, 1.3, ATTACK_COLOR),
+                    None => continue,
+                },
+            };
             overlay::ring(
                 &mut overlay,
                 &self.terrain,
-                m.pos,
-                1.6 * (1.0 - 0.6 * age),
+                pos,
+                radius,
                 0.2,
                 [r, g, b, alpha],
             );
+        }
+        for p in &self.view.projectiles {
+            let start = self.shot_starts.get(&p.id).map_or(p.pos, |&(s, _)| s);
+            let flight = start.distance(p.aim);
+            if flight < 1e-3 {
+                continue;
+            }
+            let ground = Vec2::new(p.aim.x - start.x, p.aim.z - start.z).length();
+            // Progress along the sim's straight line, plus a cosmetic arc that
+            // is zero at both ends, so shots land where the sim says.
+            let at = |s: f32| {
+                let s = s.clamp(0.0, 1.0);
+                start.lerp(p.aim, s) + Vec3::Y * (SHOT_ARC * ground * 4.0 * s * (1.0 - s))
+            };
+            let s = 1.0 - p.pos.distance(p.aim) / flight;
+            let tail = at(s - SHOT_LENGTH / flight);
+            overlay::strip(
+                &mut overlay,
+                tail,
+                at(s),
+                SHOT_WIDTH,
+                eye,
+                shot_color(p.owner),
+            );
+        }
+        let max_hp = self.config.unit.max_hp;
+        for u in &self.view.units {
+            if u.hp >= max_hp {
+                continue;
+            }
+            let center = self.terrain.surface_point(u.pos) + Vec3::Y * BAR_HEIGHT;
+            let left = center - Vec3::X * (BAR_WIDTH * 0.5);
+            let frac = (u.hp / max_hp).clamp(0.0, 1.0);
+            overlay::strip(
+                &mut overlay,
+                left,
+                left + Vec3::X * BAR_WIDTH,
+                BAR_THICKNESS,
+                eye,
+                [0.0, 0.0, 0.0, 0.65],
+            );
+            if frac > 0.0 {
+                overlay::strip(
+                    &mut overlay,
+                    left,
+                    left + Vec3::X * (BAR_WIDTH * frac),
+                    BAR_THICKNESS * 0.65,
+                    eye,
+                    health_color(frac),
+                );
+            }
         }
         (units, overlay)
     }

@@ -51,6 +51,7 @@ fn hello_move_and_arrive() {
         terrain_seed,
         terrain_params,
         terrain_hash,
+        ..
     } = &msgs[0]
     else {
         panic!("expected Welcome first, got {:?}", msgs[0]);
