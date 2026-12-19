@@ -1,6 +1,6 @@
 # M1 — Scaffolding
 
-**Branch:** `m1-scaffolding` (planning) · **Status:** M1a merged; M1b in progress
+**Branch:** `m1-scaffolding` (planning) · **Status:** M1a and M1b merged; three manual checks still open
 
 M1 ships as two pull requests:
 
