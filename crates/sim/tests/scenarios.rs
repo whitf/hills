@@ -3,9 +3,15 @@
 
 use hills_sim::{Command, Outcome, PlayerId, Sim, SimConfig, Team, Terrain, Unit, UnitId, Vec2};
 
+/// A point on the 128 m test map, given in corner coordinates (`0..128`) for
+/// readability. The world origin is the map center.
+fn at(x: f32, z: f32) -> Vec2 {
+    Vec2::new(x, z) - Vec2::splat(64.0)
+}
+
 const PER_SIDE: u32 = 5;
 
-/// A plateau 8 m high for `x <= 50`, a smooth ramp down to flat ground at
+/// A plateau (in corner coordinates) 8 m high for `x <= 50`, a smooth ramp down to flat ground at
 /// `x >= 62`.
 fn plateau(p: Vec2) -> f32 {
     let t = ((p.x - 50.0) / 12.0).clamp(0.0, 1.0);
@@ -21,11 +27,16 @@ fn battle(h: impl Fn(Vec2) -> f32) -> (Outcome, usize, usize) {
     for (team, x) in [(Team::A, 40.0), (Team::B, 70.0)] {
         for k in 0..PER_SIDE {
             let id = UnitId::new(units.len() as u32, 0);
-            let pos = Vec2::new(x, 58.0 + 3.0 * k as f32);
+            let pos = at(x, 58.0 + 3.0 * k as f32);
             units.push(Unit::new(id, team.player(), pos, 0.0, &config.unit));
         }
     }
-    let mut sim = Sim::from_units(0, config, Terrain::from_fn(128, 1.0, h), units);
+    let mut sim = Sim::from_units(
+        0,
+        config,
+        Terrain::from_fn(128, 1.0, |p| h(p + Vec2::splat(64.0))),
+        units,
+    );
     for (player, x) in [(PlayerId(0), 70.0), (PlayerId(1), 40.0)] {
         let ids = sim
             .units()
@@ -37,7 +48,7 @@ fn battle(h: impl Fn(Vec2) -> f32) -> (Outcome, usize, usize) {
             player,
             &Command::AttackMove {
                 units: ids,
-                target: Vec2::new(x, 64.0),
+                target: at(x, 64.0),
             },
         );
     }

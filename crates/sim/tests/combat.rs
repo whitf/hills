@@ -5,6 +5,12 @@ use hills_sim::{
     Unit, UnitId, Vec2,
 };
 
+/// A point on the 128 m test map, given in corner coordinates (`0..128`) for
+/// readability. The world origin is the map center.
+fn at(x: f32, z: f32) -> Vec2 {
+    Vec2::new(x, z) - Vec2::splat(64.0)
+}
+
 const A: PlayerId = PlayerId(0);
 const B: PlayerId = PlayerId(1);
 
@@ -16,18 +22,17 @@ fn sim_with(h: impl Fn(Vec2) -> f32, units: &[(PlayerId, f32, f32, f32)]) -> Sim
         .iter()
         .enumerate()
         .map(|(i, &(owner, x, z, hp))| {
-            let mut u = Unit::new(
-                UnitId::new(i as u32, 0),
-                owner,
-                Vec2::new(x, z),
-                0.0,
-                &config.unit,
-            );
+            let mut u = Unit::new(UnitId::new(i as u32, 0), owner, at(x, z), 0.0, &config.unit);
             u.hp = hp;
             u
         })
         .collect();
-    Sim::from_units(0, config, Terrain::from_fn(128, 1.0, h), units)
+    Sim::from_units(
+        0,
+        config,
+        Terrain::from_fn(128, 1.0, |p| h(p + Vec2::splat(64.0))),
+        units,
+    )
 }
 
 fn flat(_: Vec2) -> f32 {
@@ -88,7 +93,7 @@ fn idle_units_shoot_the_nearest_enemy_in_range_and_do_not_chase() {
     for _ in 0..100 {
         assert!(step(&mut sim).is_empty());
     }
-    assert_eq!(sim.unit(id(0)).unwrap().pos, Vec2::new(40.0, 64.0));
+    assert_eq!(sim.unit(id(0)).unwrap().pos, at(40.0, 64.0));
 }
 
 #[test]
@@ -100,7 +105,7 @@ fn hold_never_walks_but_shoots() {
         B,
         &Command::Move {
             units: vec![id(1)],
-            target: Vec2::new(50.0, 64.0),
+            target: at(50.0, 64.0),
         },
     );
     let mut fired = false;
@@ -109,7 +114,7 @@ fn hold_never_walks_but_shoots() {
     }
     assert!(fired);
     let u = sim.unit(id(0)).unwrap();
-    assert_eq!(u.pos, Vec2::new(40.0, 64.0));
+    assert_eq!(u.pos, at(40.0, 64.0));
     assert_eq!(u.order, Order::Hold);
 }
 
@@ -135,7 +140,7 @@ fn attack_chases_into_range_and_goes_idle_when_the_target_dies() {
         }
     }
     let shot_from = first_shot.expect("attacker fired");
-    let gap = shot_from.distance(Vec2::new(60.0, 64.0));
+    let gap = shot_from.distance(at(60.0, 64.0));
     assert!(gap <= range && gap > range - 1.0, "fired from {gap} m");
     assert!(sim.unit(id(1)).is_none(), "target died");
     // The match is over now; check the order logic on a fresh pair instead.
@@ -178,7 +183,7 @@ fn attack_move_stops_to_fight_then_carries_on() {
         A,
         &Command::AttackMove {
             units: vec![id(0)],
-            target: Vec2::new(100.0, 64.0),
+            target: at(100.0, 64.0),
         },
     );
     let mut prev = sim.unit(id(0)).unwrap().pos;
@@ -200,7 +205,7 @@ fn attack_move_stops_to_fight_then_carries_on() {
     let u = sim.unit(id(0)).unwrap();
     assert_eq!(u.order, Order::Idle);
     assert!(
-        u.pos.distance(Vec2::new(100.0, 64.0)) < 0.2,
+        u.pos.distance(at(100.0, 64.0)) < 0.2,
         "carried on to {:?}",
         u.pos
     );
@@ -215,7 +220,7 @@ fn moving_units_ignore_enemies_and_cooldown_runs_while_moving() {
         A,
         &Command::Move {
             units: vec![id(0)],
-            target: Vec2::new(100.0, 60.0),
+            target: at(100.0, 60.0),
         },
     );
     let mut shot_at = false;
@@ -239,7 +244,7 @@ fn moving_units_ignore_enemies_and_cooldown_runs_while_moving() {
         A,
         &Command::Move {
             units: vec![id(0)],
-            target: Vec2::new(10.0, 64.0),
+            target: at(10.0, 64.0),
         },
     );
     let ticks = (cooldown / TICK_DT).ceil() as u32;
@@ -273,7 +278,7 @@ fn a_target_that_walks_away_sideways_is_missed() {
         B,
         &Command::Move {
             units: vec![id(1)],
-            target: Vec2::new(55.0, 120.0),
+            target: at(55.0, 120.0),
         },
     );
     let p = fired_by(&step(&mut sim), id(0)).unwrap();
@@ -371,7 +376,7 @@ fn outcome_win_draw_and_freeze() {
         A,
         &Command::Move {
             units: vec![id(1)],
-            target: Vec2::new(100.0, 100.0),
+            target: at(100.0, 100.0),
         },
     );
     while sim.outcome() == Outcome::Ongoing {

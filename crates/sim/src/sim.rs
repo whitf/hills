@@ -96,7 +96,6 @@ impl Sim {
     /// jittered grid facing east; team B's are their 180° rotation.
     fn spawn_armies(&mut self, per_side: usize) {
         let spawn = &self.config.spawn;
-        let center = self.terrain.center();
         let origin = self.config.terrain.spawn_center(Team::A);
         let cols = spawn.columns.max(1) as usize;
         let rows = per_side.div_ceil(cols);
@@ -125,7 +124,7 @@ impl Sim {
             for &pos in &layout {
                 let pos = match team {
                     Team::A => pos,
-                    Team::B => rotate_half_turn(pos, center),
+                    Team::B => rotate_half_turn(pos),
                 };
                 let id = UnitId::new(self.units.len() as u32, self.round);
                 let unit = Unit::new(id, team.player(), pos, facing, &self.config.unit);
@@ -522,14 +521,19 @@ impl Sim {
 
     /// Pairwise separation: each overlapping pair is pushed apart along the
     /// line between them. Pushes within a pass are computed from the same
-    /// positions, so the result doesn't depend on unit order.
+    /// positions and summed in fixed point, so the result doesn't depend on
+    /// unit order at all, not even through float rounding. That keeps a
+    /// mirrored battle an exact mirror.
     fn separate(&mut self) {
+        /// Fixed-point steps per meter (about a micrometer each).
+        const FIXED: f32 = (1 << 20) as f32;
+        let quantize = |v: Vec2| [(v.x * FIXED).round() as i64, (v.y * FIXED).round() as i64];
         let mv = &self.config.movement;
         let min_dist = 2.0 * self.config.unit.radius;
         let n = self.units.len();
-        let mut push = vec![Vec2::ZERO; n];
+        let mut push = vec![[0i64; 2]; n];
         for _ in 0..mv.separation_iterations {
-            push.fill(Vec2::ZERO);
+            push.fill([0; 2]);
             for i in 0..n {
                 for j in i + 1..n {
                     let d = self.units[j].pos - self.units[i].pos;
@@ -545,12 +549,17 @@ impl Sim {
                         Vec2::from_angle((i * n + j) as f32 * 2.399_963)
                     };
                     let half = 0.5 * mv.separation_strength * (min_dist - dist);
-                    push[i] -= dir * half;
-                    push[j] += dir * half;
+                    let [qx, qz] = quantize(dir * half);
+                    push[i][0] -= qx;
+                    push[i][1] -= qz;
+                    push[j][0] += qx;
+                    push[j][1] += qz;
                 }
             }
             for (u, p) in self.units.iter_mut().zip(&push) {
-                u.pos += *p;
+                if p[0] != 0 || p[1] != 0 {
+                    u.pos += Vec2::new(p[0] as f32, p[1] as f32) / FIXED;
+                }
             }
         }
     }
@@ -599,15 +608,12 @@ mod tests {
     fn spawns_twenty_per_side_symmetrically() {
         let sim = deathmatch();
         assert_eq!(sim.units().len(), 2 * crate::UNITS_PER_SIDE);
-        let c = sim.terrain().center();
         let (a, b) = sim.units().split_at(crate::UNITS_PER_SIDE);
         for (ua, ub) in a.iter().zip(b) {
             assert_eq!(ua.owner, PlayerId(0));
             assert_eq!(ub.owner, PlayerId(1));
-            assert!(ub.pos.distance(rotate_half_turn(ua.pos, c)) < 1e-4);
-            assert!(
-                (sim.terrain().height_at(ua.pos) - sim.terrain().height_at(ub.pos)).abs() < 1e-3
-            );
+            assert_eq!(ub.pos, rotate_half_turn(ua.pos));
+            assert!(sim.terrain().height_at(ua.pos) == sim.terrain().height_at(ub.pos));
             // Facing the enemy.
             let to_enemy = sim.config().terrain.spawn_center(Team::B) - ua.pos;
             assert!(crate::unit::facing_dir(ua.facing).dot(to_enemy) > 0.0);
@@ -625,6 +631,9 @@ mod tests {
             jitter: 0.0,
             ..config.spawn
         };
+        // No noise: only the north–south ridge is left, which is level along
+        // the unit's path, so the walk is at full speed.
+        config.terrain.noise_amplitude = 0.0;
         let mut sim = Sim::new(5, config);
         let unit = sim.units()[0].clone();
         let target = unit.pos + Vec2::new(0.0, -30.0);
@@ -755,19 +764,19 @@ mod tests {
         // first so their spread is ~ the map width, then regroup them.
         let ids = team_ids(&sim, PlayerId(0));
         let (left, right) = ids.split_at(10);
-        let e = sim.terrain().extent();
+        let h = sim.terrain().half_extent();
         sim.apply(
             PlayerId(0),
             &Command::Move {
                 units: left.to_vec(),
-                target: Vec2::new(30.0, 30.0),
+                target: Vec2::new(30.0 - h, 30.0 - h),
             },
         );
         sim.apply(
             PlayerId(0),
             &Command::Move {
                 units: right.to_vec(),
-                target: Vec2::new(30.0, e - 30.0),
+                target: Vec2::new(30.0 - h, h - 30.0),
             },
         );
         run(&mut sim, 800);
@@ -820,11 +829,11 @@ mod tests {
     #[test]
     fn units_never_leave_the_map() {
         let mut sim = deathmatch();
-        let e = sim.terrain().extent();
+        let h = sim.terrain().half_extent();
         let r = sim.config().unit.radius;
         for (p, target) in [
-            (PlayerId(0), Vec2::new(-50.0, -50.0)),
-            (PlayerId(1), Vec2::new(e + 50.0, e * 0.5)),
+            (PlayerId(0), Vec2::splat(-h - 50.0)),
+            (PlayerId(1), Vec2::new(h + 50.0, 0.0)),
         ] {
             let ids = team_ids(&sim, p);
             sim.apply(p, &Command::Move { units: ids, target });
@@ -833,8 +842,8 @@ mod tests {
             sim.step();
             for u in sim.units() {
                 assert!(
-                    u.pos.cmpge(Vec2::splat(r - 1e-4)).all()
-                        && u.pos.cmple(Vec2::splat(e - r + 1e-4)).all(),
+                    u.pos.cmpge(Vec2::splat(-h + r - 1e-4)).all()
+                        && u.pos.cmple(Vec2::splat(h - r + 1e-4)).all(),
                     "{}",
                     u.pos
                 );
@@ -854,7 +863,7 @@ mod tests {
                         PlayerId(0),
                         &Command::Move {
                             units: a.clone(),
-                            target: Vec2::new(120.0, 100.0),
+                            target: Vec2::new(-8.0, -28.0),
                         },
                     );
                 }
@@ -863,7 +872,7 @@ mod tests {
                         PlayerId(1),
                         &Command::Move {
                             units: b[..7].to_vec(),
-                            target: Vec2::new(125.0, 110.0),
+                            target: Vec2::new(-3.0, -18.0),
                         },
                     );
                 }
@@ -891,6 +900,12 @@ mod tests {
         assert_ne!(Sim::new_deathmatch(99).units(), s3.units());
     }
 
+    /// A point on the 128 m test maps, given in corner coordinates
+    /// (`0..128`) for readability.
+    fn at(x: f32, z: f32) -> Vec2 {
+        Vec2::new(x, z) - Vec2::splat(64.0)
+    }
+
     /// One unit of team A on a 128 m map with `h` as the terrain, and one
     /// enemy far away in a corner so the match isn't over.
     fn lone_unit(h: impl Fn(Vec2) -> f32, pos: Vec2) -> Sim {
@@ -899,7 +914,7 @@ mod tests {
         let enemy = Unit::new(
             UnitId::new(1, 0),
             PlayerId(1),
-            Vec2::splat(2.0),
+            at(2.0, 2.0),
             0.0,
             &config.unit,
         );
@@ -933,7 +948,7 @@ mod tests {
     #[test]
     fn uphill_downhill_and_contour_speeds_follow_the_formula() {
         let slope = |p: Vec2| 0.2 * p.x;
-        let start = Vec2::new(40.0, 64.0);
+        let start = at(40.0, 64.0);
         let t = SlopeTuning::default();
         for (target, grade) in [
             (start + Vec2::new(30.0, 0.0), 0.2),  // straight uphill
@@ -952,8 +967,8 @@ mod tests {
 
     #[test]
     fn steep_climb_is_clamped_to_the_minimum_speed() {
-        let mut sim = lone_unit(|p| 2.0 * p.x, Vec2::new(20.0, 64.0));
-        let ticks = ticks_to_walk(&mut sim, Vec2::new(40.0, 64.0));
+        let mut sim = lone_unit(|p| 2.0 * p.x, at(20.0, 64.0));
+        let ticks = ticks_to_walk(&mut sim, at(40.0, 64.0));
         let expected = expected_ticks(&sim, 20.0, sim.config().slope.min_speed_mult);
         assert!(ticks.abs_diff(expected) <= 1, "{ticks} vs {expected}");
     }

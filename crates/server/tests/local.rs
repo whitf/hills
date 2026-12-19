@@ -76,7 +76,7 @@ fn hello_move_and_arrive() {
         .filter(|u| u.owner == PlayerId(1))
         .map(|u| (u.id, u.pos))
         .collect();
-    let target = Vec2::new(128.0, 90.0);
+    let target = Vec2::new(0.0, -38.0);
     me.send(ClientMsg::Command(Command::Move {
         units: mine.clone(),
         target,

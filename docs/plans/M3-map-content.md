@@ -153,15 +153,29 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 1 — centered coordinates
 
-- [ ] `Terrain`: the grid spans `-extent/2..extent/2`. `center()` is
+- [x] `Terrain`: the grid spans `-extent/2..extent/2`. `center()` is
   `Vec2::ZERO`; `rotate_half_turn(p) = -p`. Indexing, `bounds`, `clamp`
-  and `height_at` move with it.
-- [ ] Spawns, `group_goals`, `--battle` targets and the client's camera
+  and `height_at` move with it. *Centering alone wasn't enough for a
+  bit-exact mirror. Two more fixes: (1) on a symmetric terrain, lookups
+  at `p` and `-p` evaluate the same canonical point, so `height_at(-p) ==
+  height_at(p)` and `gradient_at(-p) == -gradient_at(p)` exactly (the
+  terrain knows whether it's symmetric; test terrains that aren't are
+  looked up as-is); (2) separation sums its pushes in fixed point (about
+  1 µm steps), because float sums depended on unit order, and the two
+  teams see their neighbors in different orders. `heights` is now
+  private, behind `heights()` and `from_samples`.*
+- [x] Spawns, `group_goals`, `--battle` targets and the client's camera
   defaults, `--camera` and screenshot commands follow. Update
-  ARCHITECTURE.md's coordinates section.
-- [ ] Test: a mirrored 20v20 battle over 40 seeds ends with mirrored
+  ARCHITECTURE.md's coordinates section. *The same seed now gives
+  different hills, since the noise is sampled at different coordinates.
+  The fight screenshot is now `--ticks 480 --camera 0,0,42`.*
+- [x] Test: a mirrored 20v20 battle over 40 seeds ends with mirrored
   survivors every time (done-when 1). Record the result here, next to
-  the M2 numbers.
+  the M2 numbers. *`tests/symmetry.rs` checks positions, HP and orders
+  bit for bit every tick, with an off-center fight and a second order
+  mid-battle: all 40 seeds stay exact mirrors; 28 end in a draw and 12
+  are still going (mirrored) at the 3000-tick limit. M2 was A 8, B 18,
+  draws 14.*
 
 ### Phase 2 — map features
 
