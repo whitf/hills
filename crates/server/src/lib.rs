@@ -65,10 +65,10 @@ impl EmbeddedServer {
 
     fn stop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            if handle.join().is_err() {
-                log::error!("embedded server thread panicked");
-            }
+        if let Some(handle) = self.handle.take()
+            && handle.join().is_err()
+        {
+            log::error!("embedded server thread panicked");
         }
     }
 }

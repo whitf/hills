@@ -5,7 +5,7 @@ members = ["crates/sim", "crates/proto", "crates/server", "crates/client"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -25,6 +25,17 @@ rand_chacha = "0.10"
 log = "0.4"
 env_logger = "0.11"
 anyhow = "1"
+
+# Client only. wgpu and winit must match what egui-wgpu / egui-winit use:
+# check with `cargo tree -i wgpu` and `cargo tree -i winit` after any bump.
+wgpu = "30"
+winit = "0.30"
+egui = { version = "0.38", features = ["default_fonts"] }
+egui-wgpu = { version = "0.38", features = ["winit"] }
+egui-winit = { version = "0.38", default-features = false, features = ["wayland", "x11", "links"] }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

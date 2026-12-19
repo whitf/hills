@@ -15,6 +15,18 @@ path = "src/main.rs"
 hills-sim.workspace = true
 hills-proto.workspace = true
 hills-server.workspace = true
+glam.workspace = true
+log.workspace = true
+env_logger.workspace = true
+anyhow.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+image.workspace = true
 
 [lints]
 workspace = true
