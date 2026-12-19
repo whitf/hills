@@ -1,7 +1,6 @@
 # M3 — Map content
 
-**Branch:** `m3-map-content` (planning) · **Status:** draft, decisions
-pending sign-off
+**Branch:** `m3-map-content` (planning) · **Status:** decisions agreed; M3a in progress
 
 M3 ships in three parts. The first two are headless, like M1a and M2a:
 
@@ -85,9 +84,9 @@ blocking shots, destructible buildings. Formations and flow fields. AI
 difficulty levels beyond the knobs in its config. Camera rotation.
 Networking (M4) and the match lobby (M5).
 
-## Decisions (proposed)
+## Decisions (agreed)
 
-These need sign-off before M3a starts.
+Agreed 2026-12-19.
 
 1. **Center the world origin.** The map spans `-128..128` m on x and z
    instead of `0..256`. The 180° rotation becomes `p → -p`, which is exact
@@ -125,10 +124,10 @@ These need sign-off before M3a starts.
    `assets/src/` that builds a low-poly mesh and exports `.glb`, run with
    `blender -b -P`. Both the script and the exported `.glb` are committed,
    so building the game never needs Blender, and I can write and change
-   the models myself. This needs Blender on this machine (`sudo dnf
-   install blender`). If you'd rather model them by hand, I'll use
-   generated placeholder `.glb`s and wire up whatever you export. *(Phase
-   10)*
+   the models myself. Blender 5.3 is installed as a Flatpak:
+   `flatpak run org.blender.Blender -b -P /abs/path/script.py` (the
+   Flatpak's working directory differs, so paths must be absolute).
+   *(Phase 10)*
 7. **The AI is its own crate and plays fair.** `hills-ai` depends only on
    `hills-sim`; it reads `&Sim` and returns `Vec<Command>`, which the
    server validates like any player's. It sees everything, but so does a
