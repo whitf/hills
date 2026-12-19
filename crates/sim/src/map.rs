@@ -466,6 +466,94 @@ impl Map {
         (self.water_level - self.terrain.height_at(p)).max(0.0)
     }
 
+    /// Moves a circle at `pos` with `radius` out of blocked cells (off-map
+    /// counts as blocked only through the caller's clamping).
+    ///
+    /// Each pass computes the push from every overlapping blocked cell at
+    /// the same position and sums them in fixed point, so the result
+    /// doesn't depend on the order cells are visited: `resolve(-p) ==
+    /// -resolve(p)` exactly on a symmetric map.
+    pub fn resolve_circle(&self, mut pos: Vec2, radius: f32) -> Vec2 {
+        const FIXED: f32 = (1 << 20) as f32;
+        const PASSES: usize = 3;
+        let cell = self.terrain.cell_size;
+        let n = self.cells();
+        let half = self.terrain.half_extent();
+        for _ in 0..PASSES {
+            // One spare cell on each side: which cells the floor picks
+            // depends on rounding, which isn't symmetric, but a spare cell
+            // never contributes (the distance test below is).
+            let lo = ((pos - Vec2::splat(radius) + Vec2::splat(half)) / cell).floor() - 1.0;
+            let hi = ((pos + Vec2::splat(radius) + Vec2::splat(half)) / cell).floor() + 1.0;
+            let clamp = |v: f32| (v.max(0.0) as usize).min(n - 1);
+            let mut push = [0i64; 2];
+            let mut any = false;
+            for z in clamp(lo.y)..=clamp(hi.y) {
+                for x in clamp(lo.x)..=clamp(hi.x) {
+                    if self.ground(x, z) != Ground::Blocked {
+                        continue;
+                    }
+                    let min = self.terrain.sample_pos(x, z);
+                    let max = min + Vec2::splat(cell);
+                    let nearest = pos.clamp(min, max);
+                    let d = pos - nearest;
+                    let dist = d.length();
+                    let v = if dist > 1e-6 {
+                        if dist >= radius {
+                            continue;
+                        }
+                        d / dist * (radius - dist)
+                    } else {
+                        // The center is inside the cell: out through the
+                        // nearest side.
+                        let exits = [
+                            (pos.x - min.x, Vec2::NEG_X),
+                            (max.x - pos.x, Vec2::X),
+                            (pos.y - min.y, Vec2::NEG_Y),
+                            (max.y - pos.y, Vec2::Y),
+                        ];
+                        let (depth, dir) =
+                            exits
+                                .into_iter()
+                                .fold((f32::INFINITY, Vec2::ZERO), |best, e| {
+                                    if e.0 < best.0 { e } else { best }
+                                });
+                        dir * (depth + radius)
+                    };
+                    push[0] += (v.x * FIXED).round() as i64;
+                    push[1] += (v.y * FIXED).round() as i64;
+                    any = true;
+                }
+            }
+            if !any {
+                break;
+            }
+            pos += Vec2::new(push[0] as f32, push[1] as f32) / FIXED;
+        }
+        pos
+    }
+
+    /// How far into blocked cells a circle reaches: 0 if it's clear.
+    pub fn penetration(&self, pos: Vec2, radius: f32) -> f32 {
+        let cell = self.terrain.cell_size;
+        let n = self.cells();
+        let half = self.terrain.half_extent();
+        let lo = ((pos - Vec2::splat(radius) + Vec2::splat(half)) / cell).floor();
+        let hi = ((pos + Vec2::splat(radius) + Vec2::splat(half)) / cell).floor();
+        let clamp = |v: f32| (v.max(0.0) as usize).min(n - 1);
+        let mut worst = 0.0_f32;
+        for z in clamp(lo.y)..=clamp(hi.y) {
+            for x in clamp(lo.x)..=clamp(hi.x) {
+                if self.ground(x, z) == Ground::Blocked {
+                    let min = self.terrain.sample_pos(x, z);
+                    let nearest = pos.clamp(min, min + Vec2::splat(cell));
+                    worst = worst.max(radius - pos.distance(nearest));
+                }
+            }
+        }
+        worst
+    }
+
     /// Whether the segment `a → b` on the ground plane crosses a feature
     /// that blocks shots.
     pub fn shot_blocked(&self, a: Vec2, b: Vec2) -> bool {

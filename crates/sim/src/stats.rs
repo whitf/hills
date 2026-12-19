@@ -70,6 +70,8 @@ pub struct MovementTuning {
     /// group's radius is compressed to at most
     /// `group_spacing * sqrt(unit_count)` meters.
     pub group_spacing: f32,
+    /// Speed multiplier in shallow water, on top of the slope multiplier.
+    pub shallow_speed_mult: f32,
 }
 
 impl Default for MovementTuning {
@@ -81,6 +83,7 @@ impl Default for MovementTuning {
             separation_iterations: 2,
             separation_strength: 0.5,
             group_spacing: 2.0,
+            shallow_speed_mult: 0.5,
         }
     }
 }
@@ -175,6 +178,10 @@ impl SimConfig {
             ("combat.full_bonus_height", self.combat.full_bonus_height),
             ("slope.min_speed_mult", self.slope.min_speed_mult),
             ("slope.max_speed_mult", self.slope.max_speed_mult),
+            (
+                "movement.shallow_speed_mult",
+                self.movement.shallow_speed_mult,
+            ),
         ];
         for (name, v) in positive {
             if !(v.is_finite() && v > 0.0) {

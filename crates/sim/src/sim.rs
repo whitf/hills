@@ -7,10 +7,10 @@ use rand_chacha::ChaCha8Rng;
 use crate::TICK_DT;
 use crate::command::Command;
 use crate::ids::{PlayerId, Team, UnitId};
-use crate::map::Map;
+use crate::map::{Ground, Map};
 use crate::projectile::{Event, Outcome, Projectile, ProjectileId};
 use crate::rules::{elevation_damage, slope_speed_multiplier};
-use crate::stats::{SimConfig, SlopeTuning};
+use crate::stats::SimConfig;
 use crate::terrain::{Terrain, rotate_half_turn};
 use crate::unit::{Order, Unit, facing_of, wrap_angle};
 
@@ -59,6 +59,12 @@ impl Sim {
     /// seed.
     pub fn new(seed: u64, config: SimConfig) -> Self {
         let map = Map::generate(seed, &config.terrain, &config.map);
+        Self::deathmatch_on(seed, config, map)
+    }
+
+    /// A deathmatch on the given map, which should be symmetric with the
+    /// spawns clear, for tests and tools.
+    pub fn deathmatch_on(seed: u64, config: SimConfig, map: Map) -> Self {
         let mut sim = Self::from_map(seed, config, map, Vec::new());
         sim.spawn_armies(crate::UNITS_PER_SIDE);
         sim
@@ -357,14 +363,7 @@ impl Sim {
                         continue;
                     }
                     let dir = to / dist;
-                    let step = slope_step(
-                        self.map.terrain(),
-                        &self.config.slope,
-                        u.pos,
-                        dir,
-                        flat_step,
-                        dist,
-                    );
+                    let step = walk_step(&self.map, &self.config, u.pos, dir, flat_step, dist);
                     u.pos += dir * step;
                     u.facing = facing_of(dir);
                     if !arrives {
@@ -379,13 +378,14 @@ impl Sim {
             }
         }
 
-        // 4. Push overlapping units apart, then keep everyone on the map. A
-        //    unit near its goal that the crowd stopped from making progress
-        //    has arrived as well as it can.
+        // 4. Push overlapping units apart, then out of obstacles, then keep
+        //    everyone on the map. A unit near its goal that the crowd
+        //    stopped from making progress has arrived as well as it can.
         self.separate();
-        let margin = self.config.unit.radius;
+        let radius = self.config.unit.radius;
         for u in &mut self.units {
-            u.pos = self.map.terrain().clamp(u.pos, margin);
+            u.pos = self.map.resolve_circle(u.pos, radius);
+            u.pos = self.map.terrain().clamp(u.pos, radius);
         }
         let mv = &self.config.movement;
         for (u, walked) in self.units.iter_mut().zip(&walked) {
@@ -445,7 +445,9 @@ impl Sim {
             Order::Attack(target) => match self.index_of(target) {
                 Some(t) => {
                     let range = self.config.unit.attack_range;
-                    if self.units[t].pos.distance_squared(pos) <= range * range {
+                    let to = self.units[t].pos;
+                    if to.distance_squared(pos) <= range * range && !self.map.shot_blocked(pos, to)
+                    {
                         Intent::Engage(t)
                     } else {
                         Intent::Walk(self.units[t].pos)
@@ -459,8 +461,8 @@ impl Sim {
         }
     }
 
-    /// The nearest enemy of unit `i` within attack range (2D), if any. Ties
-    /// go to the lowest index.
+    /// The nearest enemy of unit `i` within attack range (2D) with a clear
+    /// line of fire, if any. Ties go to the lowest index.
     fn nearest_enemy_in_range(&self, i: usize) -> Option<usize> {
         let me = &self.units[i];
         let range_sq = self.config.unit.attack_range.powi(2);
@@ -470,7 +472,10 @@ impl Sim {
                 continue;
             }
             let d = other.pos.distance_squared(me.pos);
-            if d <= range_sq && best.is_none_or(|(_, b)| d < b) {
+            if d <= range_sq
+                && best.is_none_or(|(_, b)| d < b)
+                && !self.map.shot_blocked(me.pos, other.pos)
+            {
                 best = Some((j, d));
             }
         }
@@ -580,19 +585,24 @@ impl Sim {
 }
 
 /// How far a unit at `pos` walks this tick in direction `dir`: the flat
-/// step scaled by the slope multiplier, never past `dist`. The grade is
-/// sampled at the middle of the step.
-fn slope_step(
-    terrain: &Terrain,
-    slope: &SlopeTuning,
+/// step scaled by the slope multiplier (and the shallow-water multiplier in
+/// shallow water), never past `dist`. Both are sampled at the middle of the
+/// step.
+fn walk_step(
+    map: &Map,
+    config: &SimConfig,
     pos: Vec2,
     dir: Vec2,
     flat_step: f32,
     dist: f32,
 ) -> f32 {
     let mid = pos + dir * (0.5 * flat_step.min(dist));
-    let grade = terrain.gradient_at(mid).dot(dir);
-    (flat_step * slope_speed_multiplier(grade, slope)).min(dist)
+    let grade = map.terrain().gradient_at(mid).dot(dir);
+    let mut mult = slope_speed_multiplier(grade, &config.slope);
+    if map.ground_at(mid) == Ground::Shallow {
+        mult *= config.movement.shallow_speed_mult;
+    }
+    (flat_step * mult).min(dist)
 }
 
 #[cfg(test)]
@@ -600,8 +610,12 @@ mod tests {
     use super::*;
     use crate::stats::SpawnParams;
 
+    /// A deathmatch on bare rolling hills: no features or river, so these
+    /// steering tests aren't about obstacles.
     fn deathmatch() -> Sim {
-        Sim::new_deathmatch(1)
+        let config = SimConfig::default();
+        let map = Map::bare(Terrain::generate_rolling_hills(1, &config.terrain));
+        Sim::deathmatch_on(1, config, map)
     }
 
     fn team_ids(sim: &Sim, player: PlayerId) -> Vec<UnitId> {
@@ -963,7 +977,7 @@ mod tests {
     fn uphill_downhill_and_contour_speeds_follow_the_formula() {
         let slope = |p: Vec2| 0.2 * p.x;
         let start = at(40.0, 64.0);
-        let t = SlopeTuning::default();
+        let t = crate::stats::SlopeTuning::default();
         for (target, grade) in [
             (start + Vec2::new(30.0, 0.0), 0.2),  // straight uphill
             (start - Vec2::new(30.0, 0.0), -0.2), // straight downhill

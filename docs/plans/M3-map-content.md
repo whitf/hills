@@ -210,17 +210,25 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 3 — obstacles and blocked shots
 
-- [ ] Walking and separation resolve against blocked cells (push a unit's
+- [x] Walking and separation resolve against blocked cells (push a unit's
   circle out of blocked cells); clamping still keeps units on the map.
-- [ ] `shallow_speed_mult` applies on shallow cells, multiplied with the
-  slope multiplier.
-- [ ] Line-of-fire test against building shapes (segment vs oriented box)
+  *`Map::resolve_circle`, after separation. Like separation, it sums its
+  pushes in fixed point so the mirror stays exact.*
+- [x] `shallow_speed_mult` applies on shallow cells, multiplied with the
+  slope multiplier. *In `MovementTuning` (live-tunable), start 0.5.*
+- [x] Line-of-fire test against building shapes (segment vs oriented box)
   for targeting and firing (decision 4); projectiles that cross a
-  building are removed with a `Blocked` event.
-- [ ] Tests: a unit walking into a wall stops at it; separation next to a
+  building are removed with a `Blocked` event. *No in-flight check, and
+  no `Blocked` event: a shot flies the same ground-plane segment that
+  was checked at launch, and buildings don't move, so it could never
+  trigger.*
+- [x] Tests: a unit walking into a wall stops at it; separation next to a
   wall never ends inside it; a ford crossing takes the expected time; a
   unit behind a building isn't targeted; a shot through a building is
-  stopped.
+  stopped. *`tests/obstacles.rs`. The ford test is shallow water
+  doubling a walk's time. Trees and ruins letting shots through is
+  tested instead of in-flight blocking. The M1 steering tests in
+  `sim.rs` now run on bare hills, since the map center is a river.*
 
 ### Phase 4 — pathfinding
 
