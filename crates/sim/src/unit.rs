@@ -4,13 +4,45 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{PlayerId, UnitId};
+use crate::stats::UnitStats;
 
 /// What a unit is currently trying to do.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Order {
+    /// Stand still, but shoot the nearest enemy in range. Doesn't chase.
     Idle,
-    /// Walk to this ground-plane point.
+    /// Walk to this ground-plane point, ignoring enemies.
     MoveTo(Vec2),
+    /// Chase this enemy until it is in range, then shoot it. Goes idle when
+    /// the target dies.
+    Attack(UnitId),
+    /// Walk to this point, but stop to shoot any enemy in range on the way.
+    AttackMove(Vec2),
+    /// Like `Idle`, and stays that way: never walks.
+    Hold,
+}
+
+/// The kind of an [`Order`], without its data. Snapshots carry it so the
+/// client can show what units are doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrderKind {
+    Idle,
+    Move,
+    Attack,
+    AttackMove,
+    Hold,
+}
+
+impl Order {
+    pub fn kind(&self) -> OrderKind {
+        match self {
+            Order::Idle => OrderKind::Idle,
+            Order::MoveTo(_) => OrderKind::Move,
+            Order::Attack(_) => OrderKind::Attack,
+            Order::AttackMove(_) => OrderKind::AttackMove,
+            Order::Hold => OrderKind::Hold,
+        }
+    }
 }
 
 /// One unit. Its height is always `terrain.height_at(pos)`.
@@ -21,10 +53,30 @@ pub struct Unit {
     /// Ground-plane position `(x, z)` in meters.
     pub pos: Vec2,
     /// Heading in radians, in `(-π, π]`: the unit faces
-    /// `(cos facing, sin facing)` on the `(x, z)` plane. It is the heading of
-    /// the last non-zero move velocity, so idle units keep their last facing.
+    /// `(cos facing, sin facing)` on the `(x, z)` plane. Moving units face
+    /// where they walk, firing units face their target, and idle units keep
+    /// their last facing.
     pub facing: f32,
     pub order: Order,
+    pub hp: f32,
+    /// Seconds until the unit can fire again. Counts down every tick,
+    /// moving or not.
+    pub cooldown: f32,
+}
+
+impl Unit {
+    /// An idle unit at full health, ready to fire.
+    pub fn new(id: UnitId, owner: PlayerId, pos: Vec2, facing: f32, stats: &UnitStats) -> Self {
+        Self {
+            id,
+            owner,
+            pos,
+            facing,
+            order: Order::Idle,
+            hp: stats.max_hp,
+            cooldown: 0.0,
+        }
+    }
 }
 
 /// The ground-plane direction for a heading. See [`Unit::facing`].

@@ -1,21 +1,23 @@
 //! The simulation state and its step function.
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use crate::TICK_DT;
 use crate::command::Command;
 use crate::ids::{PlayerId, Team, UnitId};
-use crate::rules::slope_speed_multiplier;
+use crate::projectile::{Event, Outcome, Projectile, ProjectileId};
+use crate::rules::{elevation_damage, slope_speed_multiplier};
 use crate::stats::{SimConfig, SlopeTuning};
 use crate::terrain::{Terrain, rotate_half_turn};
 use crate::unit::{Order, Unit, facing_of, wrap_angle};
 
 /// The authoritative game state.
 ///
-/// Mutated only through [`Sim::apply`] (player commands) and [`Sim::step`]
-/// (advance one tick). Everything else is read-only.
+/// Mutated only through [`Sim::apply`] (player commands), [`Sim::step`]
+/// (advance one tick), [`Sim::set_config`] and [`Sim::restart`]. Everything
+/// else is read-only.
 #[derive(Clone, Debug)]
 pub struct Sim {
     tick: u32,
@@ -23,7 +25,26 @@ pub struct Sim {
     config: SimConfig,
     terrain: Terrain,
     units: Vec<Unit>,
+    projectiles: Vec<Projectile>,
+    next_projectile: u32,
+    /// Events of the last step.
+    events: Vec<Event>,
+    outcome: Outcome,
+    /// Number of restarts. Unit ids of a restarted match use it as their
+    /// generation, so ids from an earlier round never match.
+    round: u32,
     rng: ChaCha8Rng,
+}
+
+/// What a unit does this tick, decided from its order before anyone moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Intent {
+    /// Stand still.
+    Stay,
+    /// Walk toward this point.
+    Walk(Vec2),
+    /// Stand, face this unit (an index into `units`) and fire when ready.
+    Engage(usize),
 }
 
 impl Sim {
@@ -36,14 +57,7 @@ impl Sim {
     /// A deathmatch with the given tuning.
     pub fn new(seed: u64, config: SimConfig) -> Self {
         let terrain = Terrain::generate_rolling_hills(seed, &config.terrain);
-        let mut sim = Self {
-            tick: 0,
-            seed,
-            terrain,
-            units: Vec::new(),
-            rng: ChaCha8Rng::seed_from_u64(seed),
-            config,
-        };
+        let mut sim = Self::from_units(seed, config, terrain, Vec::new());
         sim.spawn_armies(crate::UNITS_PER_SIDE);
         sim
     }
@@ -57,8 +71,25 @@ impl Sim {
             config,
             terrain,
             units,
+            projectiles: Vec::new(),
+            next_projectile: 0,
+            events: Vec::new(),
+            outcome: Outcome::Ongoing,
+            round: 0,
             rng: ChaCha8Rng::seed_from_u64(seed),
         }
+    }
+
+    /// Starts the deathmatch over on the same terrain, with the current
+    /// tuning. The tick keeps counting, so clients' clocks stay valid.
+    pub fn restart(&mut self) {
+        self.round += 1;
+        self.units.clear();
+        self.projectiles.clear();
+        self.events.clear();
+        self.outcome = Outcome::Ongoing;
+        self.rng = ChaCha8Rng::seed_from_u64(self.seed);
+        self.spawn_armies(crate::UNITS_PER_SIDE);
     }
 
     /// Spawns `per_side` units per team. Team A's units are laid out in a
@@ -96,14 +127,9 @@ impl Sim {
                     Team::A => pos,
                     Team::B => rotate_half_turn(pos, center),
                 };
-                let id = UnitId::new(self.units.len() as u32, 0);
-                self.units.push(Unit {
-                    id,
-                    owner: team.player(),
-                    pos,
-                    facing,
-                    order: Order::Idle,
-                });
+                let id = UnitId::new(self.units.len() as u32, self.round);
+                let unit = Unit::new(id, team.player(), pos, facing, &self.config.unit);
+                self.units.push(unit);
             }
         }
     }
@@ -125,12 +151,39 @@ impl Sim {
         &self.terrain
     }
 
+    /// Living units. Dead units are removed.
     pub fn units(&self) -> &[Unit] {
         &self.units
     }
 
     pub fn unit(&self, id: UnitId) -> Option<&Unit> {
         self.index_of(id).map(|i| &self.units[i])
+    }
+
+    pub fn projectiles(&self) -> &[Projectile] {
+        &self.projectiles
+    }
+
+    /// What happened during the last [`Sim::step`].
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+
+    pub fn outcome(&self) -> Outcome {
+        self.outcome
+    }
+
+    /// Replaces the tuning between ticks (the live tuning UI). The terrain
+    /// section is ignored: terrain can't change mid-match. Invalid values
+    /// are rejected and nothing changes.
+    pub fn set_config(&mut self, mut config: SimConfig) -> Result<(), String> {
+        config.validate()?;
+        config.terrain = self.config.terrain.clone();
+        for u in &mut self.units {
+            u.hp = u.hp.min(config.unit.max_hp);
+        }
+        self.config = config;
+        Ok(())
     }
 
     fn index_of(&self, id: UnitId) -> Option<usize> {
@@ -158,13 +211,38 @@ impl Sim {
         out
     }
 
+    /// Goals for a group move to `target`: each unit keeps its offset from
+    /// the group centroid, compressed if the group is spread out.
+    fn group_goals(&self, idx: &[usize], target: Vec2) -> Vec<Vec2> {
+        let n = idx.len() as f32;
+        let centroid = idx.iter().map(|&i| self.units[i].pos).sum::<Vec2>() / n;
+        let max_offset = idx
+            .iter()
+            .map(|&i| (self.units[i].pos - centroid).length())
+            .fold(0.0, f32::max);
+        let limit = self.config.movement.group_spacing * n.sqrt();
+        let scale = if max_offset > limit {
+            limit / max_offset
+        } else {
+            1.0
+        };
+        let margin = self.config.unit.radius;
+        idx.iter()
+            .map(|&i| {
+                let offset = (self.units[i].pos - centroid) * scale;
+                self.terrain.clamp(target + offset, margin)
+            })
+            .collect()
+    }
+
     /// Applies a player's command. Takes effect on the next [`Sim::step`].
     ///
     /// Unknown or unowned unit ids are dropped silently (logged at debug
-    /// level), as are commands with non-finite targets.
+    /// level), as are commands with non-finite targets and attacks on
+    /// units that don't exist or aren't enemies.
     pub fn apply(&mut self, player: PlayerId, command: &Command) {
         match command {
-            Command::Move { units, target } => {
+            Command::Move { units, target } | Command::AttackMove { units, target } => {
                 if !target.is_finite() {
                     log::debug!("{player:?} sent a non-finite move target; dropped");
                     return;
@@ -173,23 +251,26 @@ impl Sim {
                 if idx.is_empty() {
                     return;
                 }
-                let n = idx.len() as f32;
-                let centroid = idx.iter().map(|&i| self.units[i].pos).sum::<Vec2>() / n;
-                let max_offset = idx
-                    .iter()
-                    .map(|&i| (self.units[i].pos - centroid).length())
-                    .fold(0.0, f32::max);
-                let limit = self.config.movement.group_spacing * n.sqrt();
-                let scale = if max_offset > limit {
-                    limit / max_offset
-                } else {
-                    1.0
-                };
-                let margin = self.config.unit.radius;
-                for i in idx {
-                    let offset = (self.units[i].pos - centroid) * scale;
-                    let goal = self.terrain.clamp(*target + offset, margin);
-                    self.units[i].order = Order::MoveTo(goal);
+                let goals = self.group_goals(&idx, *target);
+                let attack = matches!(command, Command::AttackMove { .. });
+                for (i, goal) in idx.into_iter().zip(goals) {
+                    self.units[i].order = if attack {
+                        Order::AttackMove(goal)
+                    } else {
+                        Order::MoveTo(goal)
+                    };
+                }
+            }
+            Command::Attack { units, target } => {
+                match self.unit(*target) {
+                    Some(t) if t.owner != player => {}
+                    _ => {
+                        log::debug!("{player:?} attacked {target:?}, not an enemy; dropped");
+                        return;
+                    }
+                }
+                for i in self.owned_indices(player, units) {
+                    self.units[i].order = Order::Attack(*target);
                 }
             }
             Command::Stop { units } => {
@@ -197,58 +278,106 @@ impl Sim {
                     self.units[i].order = Order::Idle;
                 }
             }
+            Command::Hold { units } => {
+                for i in self.owned_indices(player, units) {
+                    self.units[i].order = Order::Hold;
+                }
+            }
         }
     }
 
     /// Advances the simulation by one tick ([`TICK_DT`] seconds).
+    ///
+    /// The order of work, which the rules depend on:
+    ///
+    /// 1. Cooldowns count down.
+    /// 2. Every unit picks an intent from its order and the positions at
+    ///    the start of the tick: stay, walk, or engage an enemy in range.
+    /// 3. Walkers walk (slope-scaled); engaged units stand still and face
+    ///    their target.
+    /// 4. Separation and map clamping; crowd-stall arrival.
+    /// 5. Engaged units with a ready cooldown fire, aimed at where their
+    ///    target is now.
+    /// 6. Projectiles fly and land, hitting or missing.
+    /// 7. The dead are removed.
+    /// 8. The outcome is checked. Once decided, steps only advance the tick.
     pub fn step(&mut self) {
-        let mv = &self.config.movement;
-        let flat_step = self.config.unit.move_speed * TICK_DT;
+        self.tick += 1;
+        self.events.clear();
+        if self.outcome != Outcome::Ongoing {
+            return;
+        }
 
-        // 1. Walk toward targets, at a speed set by the slope along the way.
-        //    Remember the distance left and the step taken, for the stall
-        //    check after separation.
-        let mut walked = vec![None; self.units.len()];
-        for (u, walked) in self.units.iter_mut().zip(&mut walked) {
-            let Order::MoveTo(target) = u.order else {
-                continue;
-            };
-            let to = target - u.pos;
-            let dist = to.length();
-            if dist <= mv.arrive_radius {
-                u.order = Order::Idle;
-                continue;
-            }
-            let dir = to / dist;
-            let step = slope_step(
-                &self.terrain,
-                &self.config.slope,
-                u.pos,
-                dir,
-                flat_step,
-                dist,
-            );
-            u.pos += dir * step;
-            u.facing = facing_of(dir);
-            if dist - step <= mv.arrive_radius {
-                u.order = Order::Idle;
-            } else {
-                *walked = Some((dist, step));
+        // 1. Cooldowns. Snap float dust to zero, so a 1.5 s cooldown is
+        //    exactly 30 ticks rather than sometimes 31.
+        for u in &mut self.units {
+            u.cooldown -= TICK_DT;
+            if u.cooldown < 1e-4 {
+                u.cooldown = 0.0;
             }
         }
 
-        // 2. Push overlapping units apart, then keep everyone on the map.
+        // 2. Intents.
+        let intents: Vec<Intent> = (0..self.units.len()).map(|i| self.intent(i)).collect();
+
+        // 3. Walk or face the target.
+        let mv = &self.config.movement;
+        let flat_step = self.config.unit.move_speed * TICK_DT;
+        let mut walked = vec![None; self.units.len()];
+        for i in 0..self.units.len() {
+            match intents[i] {
+                Intent::Stay => {}
+                Intent::Engage(t) => {
+                    let to = self.units[t].pos - self.units[i].pos;
+                    if to.length_squared() > 1e-8 {
+                        self.units[i].facing = facing_of(to);
+                    }
+                }
+                Intent::Walk(target) => {
+                    let u = &mut self.units[i];
+                    let arrives = matches!(u.order, Order::MoveTo(_) | Order::AttackMove(_));
+                    let to = target - u.pos;
+                    let dist = to.length();
+                    if dist <= mv.arrive_radius {
+                        if arrives {
+                            u.order = Order::Idle;
+                        }
+                        continue;
+                    }
+                    let dir = to / dist;
+                    let step = slope_step(
+                        &self.terrain,
+                        &self.config.slope,
+                        u.pos,
+                        dir,
+                        flat_step,
+                        dist,
+                    );
+                    u.pos += dir * step;
+                    u.facing = facing_of(dir);
+                    if !arrives {
+                        continue;
+                    }
+                    if dist - step <= mv.arrive_radius {
+                        u.order = Order::Idle;
+                    } else {
+                        walked[i] = Some((target, dist, step));
+                    }
+                }
+            }
+        }
+
+        // 4. Push overlapping units apart, then keep everyone on the map. A
+        //    unit near its goal that the crowd stopped from making progress
+        //    has arrived as well as it can.
         self.separate();
         let margin = self.config.unit.radius;
         for u in &mut self.units {
             u.pos = self.terrain.clamp(u.pos, margin);
         }
-
-        // 3. A unit near its goal that the crowd stopped from making progress
-        //    has arrived as well as it can.
         let mv = &self.config.movement;
         for (u, walked) in self.units.iter_mut().zip(&walked) {
-            let (Order::MoveTo(target), Some((before, step))) = (u.order, *walked) else {
+            let Some((target, before, step)) = *walked else {
                 continue;
             };
             let after = target.distance(u.pos);
@@ -257,7 +386,138 @@ impl Sim {
             }
         }
 
-        self.tick += 1;
+        // 5. Fire.
+        for (i, intent) in intents.iter().enumerate() {
+            if let Intent::Engage(t) = *intent
+                && self.units[i].cooldown <= 0.0
+            {
+                self.fire(i, t);
+            }
+        }
+
+        // 6. Projectiles fly and land.
+        self.advance_projectiles();
+
+        // 7. The dead.
+        let events = &mut self.events;
+        self.units.retain(|u| {
+            let alive = u.hp > 0.0;
+            if !alive {
+                events.push(Event::Died { unit: u.id });
+            }
+            alive
+        });
+
+        // 8. Outcome.
+        let alive = |team: Team| self.units.iter().any(|u| u.owner == team.player());
+        self.outcome = match (alive(Team::A), alive(Team::B)) {
+            (true, true) => Outcome::Ongoing,
+            (true, false) => Outcome::Won(Team::A),
+            (false, true) => Outcome::Won(Team::B),
+            (false, false) => Outcome::Draw,
+        };
+    }
+
+    /// What unit `i` does this tick (step 2 of [`Sim::step`]). May turn an
+    /// attack on a dead target into `Idle`.
+    fn intent(&mut self, i: usize) -> Intent {
+        let pos = self.units[i].pos;
+        match self.units[i].order {
+            Order::Idle | Order::Hold => self
+                .nearest_enemy_in_range(i)
+                .map_or(Intent::Stay, Intent::Engage),
+            Order::MoveTo(goal) => Intent::Walk(goal),
+            Order::AttackMove(goal) => self
+                .nearest_enemy_in_range(i)
+                .map_or(Intent::Walk(goal), Intent::Engage),
+            Order::Attack(target) => match self.index_of(target) {
+                Some(t) => {
+                    let range = self.config.unit.attack_range;
+                    if self.units[t].pos.distance_squared(pos) <= range * range {
+                        Intent::Engage(t)
+                    } else {
+                        Intent::Walk(self.units[t].pos)
+                    }
+                }
+                None => {
+                    self.units[i].order = Order::Idle;
+                    self.intent(i)
+                }
+            },
+        }
+    }
+
+    /// The nearest enemy of unit `i` within attack range (2D), if any. Ties
+    /// go to the lowest index.
+    fn nearest_enemy_in_range(&self, i: usize) -> Option<usize> {
+        let me = &self.units[i];
+        let range_sq = self.config.unit.attack_range.powi(2);
+        let mut best: Option<(usize, f32)> = None;
+        for (j, other) in self.units.iter().enumerate() {
+            if other.owner == me.owner {
+                continue;
+            }
+            let d = other.pos.distance_squared(me.pos);
+            if d <= range_sq && best.is_none_or(|(_, b)| d < b) {
+                best = Some((j, d));
+            }
+        }
+        best.map(|(j, _)| j)
+    }
+
+    /// Unit `i` fires at unit `t`.
+    fn fire(&mut self, i: usize, t: usize) {
+        let combat = &self.config.combat;
+        let (shooter, target) = (&self.units[i], &self.units[t]);
+        let from = self.terrain.surface_point(shooter.pos) + Vec3::Y * combat.muzzle_height;
+        let aim = self.terrain.surface_point(target.pos) + Vec3::Y * combat.aim_height;
+        let dh = self.terrain.height_at(shooter.pos) - self.terrain.height_at(target.pos);
+        let id = ProjectileId(self.next_projectile);
+        self.next_projectile += 1;
+        self.projectiles.push(Projectile {
+            id,
+            owner: shooter.owner,
+            target: target.id,
+            pos: from,
+            aim,
+            damage: elevation_damage(self.config.unit.base_damage, dh, combat),
+        });
+        self.events.push(Event::Fired {
+            unit: shooter.id,
+            projectile: id,
+        });
+        self.units[i].cooldown = self.config.unit.attack_cooldown;
+    }
+
+    /// Moves projectiles one tick and resolves those that land.
+    fn advance_projectiles(&mut self) {
+        let step = self.config.unit.projectile_speed * TICK_DT;
+        let hit_radius = self.config.unit.radius + self.config.combat.hit_slack;
+        let mut projectiles = std::mem::take(&mut self.projectiles);
+        projectiles.retain_mut(|p| {
+            let to = p.aim - p.pos;
+            let dist = to.length();
+            if dist > step {
+                p.pos += to / dist * step;
+                return true;
+            }
+            p.pos = p.aim;
+            let aim = Vec2::new(p.aim.x, p.aim.z);
+            let event = match self.index_of(p.target) {
+                Some(t) if self.units[t].pos.distance_squared(aim) <= hit_radius * hit_radius => {
+                    self.units[t].hp -= p.damage;
+                    Event::Hit {
+                        projectile: p.id,
+                        target: p.target,
+                        damage: p.damage,
+                    }
+                }
+                _ => Event::Missed { projectile: p.id },
+            };
+            self.events.push(event);
+            false
+        });
+        self.projectiles = projectiles;
     }
 
     /// Pairwise separation: each overlapping pair is pushed apart along the
@@ -631,17 +891,19 @@ mod tests {
         assert_ne!(Sim::new_deathmatch(99).units(), s3.units());
     }
 
-    /// One unit of team A alone on a 128 m map, with `h` as the terrain.
-    pub(crate) fn lone_unit(h: impl Fn(Vec2) -> f32, pos: Vec2) -> Sim {
+    /// One unit of team A on a 128 m map with `h` as the terrain, and one
+    /// enemy far away in a corner so the match isn't over.
+    fn lone_unit(h: impl Fn(Vec2) -> f32, pos: Vec2) -> Sim {
         let config = SimConfig::default();
-        let unit = Unit {
-            id: UnitId::new(0, 0),
-            owner: PlayerId(0),
-            pos,
-            facing: 0.0,
-            order: Order::Idle,
-        };
-        Sim::from_units(0, config, Terrain::from_fn(128, 1.0, h), vec![unit])
+        let unit = Unit::new(UnitId::new(0, 0), PlayerId(0), pos, 0.0, &config.unit);
+        let enemy = Unit::new(
+            UnitId::new(1, 0),
+            PlayerId(1),
+            Vec2::splat(2.0),
+            0.0,
+            &config.unit,
+        );
+        Sim::from_units(0, config, Terrain::from_fn(128, 1.0, h), vec![unit, enemy])
     }
 
     /// Ticks for the lone unit to walk to `target`.

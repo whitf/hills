@@ -16,4 +16,10 @@ pub enum Command {
     Move { units: Vec<UnitId>, target: Vec2 },
     /// Cancel the units' current orders.
     Stop { units: Vec<UnitId> },
+    /// Chase and shoot one enemy unit.
+    Attack { units: Vec<UnitId>, target: UnitId },
+    /// Move, but stop to fight enemies in range on the way.
+    AttackMove { units: Vec<UnitId>, target: Vec2 },
+    /// Stand still and shoot enemies in range.
+    Hold { units: Vec<UnitId> },
 }
