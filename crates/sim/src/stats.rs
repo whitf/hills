@@ -72,6 +72,24 @@ pub struct MovementTuning {
     pub group_spacing: f32,
     /// Speed multiplier in shallow water, on top of the slope multiplier.
     pub shallow_speed_mult: f32,
+    /// A waypoint before the last counts as reached this close (meters).
+    pub waypoint_radius: f32,
+    /// A chasing unit plans again when its target has moved this far from
+    /// where its path leads (meters).
+    pub repath_distance: f32,
+    /// A walking unit that hasn't got closer to its next waypoint for this
+    /// many ticks plans again.
+    pub stuck_ticks: u32,
+    /// Paths each player's units may plan per tick. Others wait a tick (or
+    /// keep their old path), which bounds the cost of a big group order.
+    pub path_budget: u32,
+    /// Units starting and ending this close to a path planned earlier in
+    /// the same tick join it rather than plan their own (meters).
+    pub path_share_radius: f32,
+    /// Weight on the A* heuristic. 1 finds the fastest path; more explores
+    /// less but may settle for a slower one, at most this many times
+    /// slower.
+    pub path_heuristic_weight: f32,
 }
 
 impl Default for MovementTuning {
@@ -84,6 +102,12 @@ impl Default for MovementTuning {
             separation_strength: 0.5,
             group_spacing: 2.0,
             shallow_speed_mult: 0.5,
+            waypoint_radius: 0.5,
+            repath_distance: 3.0,
+            stuck_ticks: 40,
+            path_budget: 10,
+            path_share_radius: 15.0,
+            path_heuristic_weight: 1.25,
         }
     }
 }
@@ -181,6 +205,12 @@ impl SimConfig {
             (
                 "movement.shallow_speed_mult",
                 self.movement.shallow_speed_mult,
+            ),
+            ("movement.waypoint_radius", self.movement.waypoint_radius),
+            ("movement.repath_distance", self.movement.repath_distance),
+            (
+                "movement.path_heuristic_weight",
+                self.movement.path_heuristic_weight,
             ),
         ];
         for (name, v) in positive {

@@ -232,20 +232,45 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 4 — pathfinding
 
-- [ ] `path.rs` (new): A* per decision 5, over the radius-grown grid, with
-  a reusable scratch buffer so searches don't allocate.
-- [ ] Units carry a path (waypoints) for `MoveTo`, `AttackMove` and
+- [x] `path.rs` (new): A* per decision 5, over the radius-grown grid, with
+  a reusable scratch buffer so searches don't allocate. *`NavGrid` (the
+  clearance grid, with every edge's travel cost precomputed) and
+  `Pathfinder`. Heap ties break on keys that mirror (distance to goal,
+  then side of the start–goal line), so the mirrored battle stays exact.
+  Two speed-ups beyond the plan: the heuristic is weighted
+  (`path_heuristic_weight` 1.25: estimates at flat speed, so paths are
+  at most 1.25× the best), and units in a group share one search: a
+  path planned this tick is joined by later units that start and end
+  within `path_share_radius` (15 m) of it. A clear straight line skips
+  the search only if it's within the same 1.25× bound, or a steep hill
+  in the way would be climbed. Smoothing doubles and bisects how far it
+  skips, rather than re-checking every point.*
+- [x] Units carry a path (waypoints) for `MoveTo`, `AttackMove` and
   `Attack`. Walking steers to the next waypoint; arrival and crowd-stall
-  rules apply at the last one.
-- [ ] Repath when the goal changes, when a chased target moves more than
+  rules apply at the last one. *`Unit::path`, `path_goal`, `stalled`;
+  `Unit::set_order` clears them.*
+- [x] Repath when the goal changes, when a chased target moves more than
   `repath_distance`, or when a unit has made no progress for
-  `stuck_ticks`. Tuning in `MovementTuning`.
-- [ ] Tests: path around a wall; ridge route beats climbing over a hill
+  `stuck_ticks`. Tuning in `MovementTuning`. *Plus `path_budget`: each
+  player plans at most 10 paths a tick; the rest wait a tick or keep
+  their old path. Per player, so both sides are treated alike.*
+- [x] Tests: path around a wall; ridge route beats climbing over a hill
   when faster (and not when slower); ford beats the long way; no path
   through deep water; goal inside a building snaps outside; same inputs
-  give the same path.
+  give the same path. *`tests/pathing.rs`, as a steep hill (go round)
+  and a gentle one (go over). Also: an attack walks round a building for
+  a clear shot, a group of 20 shares one search, and a path's mirror is
+  the mirrored path.*
 - [ ] Measure 40 simultaneous repaths in release; note it here
-  (done-when 6).
+  (done-when 6). *Not met yet. `cargo test --release -p hills-sim --test
+  pathing -- --ignored --nocapture` orders both armies across the map in
+  one tick: **5.3–6.3 ms** on 4 of 5 seeds (2 searches, 38 joins), 13 ms
+  on the fifth (4 searches). One cross-map search is about 2.5 ms. This
+  was measured with another program using 125% CPU (load average ~10),
+  so it's pessimistic; to be re-measured on a quiet machine. The per-tick
+  cost is bounded either way by `path_budget`.*
+- *Debug builds now compile `hills-sim` at `opt-level = 1`: the mirrored
+  battle test took 24 s unoptimized, 4.4 s now.*
 
 ### Phase 5 — proto, server and finish
 

@@ -17,6 +17,7 @@
 pub mod command;
 pub mod ids;
 pub mod map;
+pub mod path;
 pub mod projectile;
 pub mod rules;
 pub mod sim;

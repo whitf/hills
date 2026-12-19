@@ -8,6 +8,7 @@ use crate::TICK_DT;
 use crate::command::Command;
 use crate::ids::{PlayerId, Team, UnitId};
 use crate::map::{Ground, Map};
+use crate::path::{NavGrid, Pathfinder};
 use crate::projectile::{Event, Outcome, Projectile, ProjectileId};
 use crate::rules::{elevation_damage, slope_speed_multiplier};
 use crate::stats::SimConfig;
@@ -25,6 +26,10 @@ pub struct Sim {
     seed: u64,
     config: SimConfig,
     map: Map,
+    /// Where units can stand, for pathing. Rebuilt if the unit radius or
+    /// shallow-water speed is retuned.
+    nav: NavGrid,
+    pathfinder: Pathfinder,
     units: Vec<Unit>,
     projectiles: Vec<Projectile>,
     next_projectile: u32,
@@ -82,6 +87,8 @@ impl Sim {
         Self {
             tick: 0,
             seed,
+            nav: NavGrid::build(&map, &config),
+            pathfinder: Pathfinder::default(),
             config,
             map,
             units,
@@ -166,6 +173,11 @@ impl Sim {
 
     pub fn map(&self) -> &Map {
         &self.map
+    }
+
+    /// How units' paths have been found so far (a diagnostic).
+    pub fn path_stats(&self) -> crate::path::PathStats {
+        self.pathfinder.stats()
     }
 
     /// Living units. Dead units are removed.
@@ -272,11 +284,11 @@ impl Sim {
                 let goals = self.group_goals(&idx, *target);
                 let attack = matches!(command, Command::AttackMove { .. });
                 for (i, goal) in idx.into_iter().zip(goals) {
-                    self.units[i].order = if attack {
+                    self.units[i].set_order(if attack {
                         Order::AttackMove(goal)
                     } else {
                         Order::MoveTo(goal)
-                    };
+                    });
                 }
             }
             Command::Attack { units, target } => {
@@ -288,17 +300,17 @@ impl Sim {
                     }
                 }
                 for i in self.owned_indices(player, units) {
-                    self.units[i].order = Order::Attack(*target);
+                    self.units[i].set_order(Order::Attack(*target));
                 }
             }
             Command::Stop { units } => {
                 for i in self.owned_indices(player, units) {
-                    self.units[i].order = Order::Idle;
+                    self.units[i].set_order(Order::Idle);
                 }
             }
             Command::Hold { units } => {
                 for i in self.owned_indices(player, units) {
-                    self.units[i].order = Order::Hold;
+                    self.units[i].set_order(Order::Hold);
                 }
             }
         }
@@ -335,8 +347,9 @@ impl Sim {
             }
         }
 
-        // 2. Intents.
-        let intents: Vec<Intent> = (0..self.units.len()).map(|i| self.intent(i)).collect();
+        // 2. Intents, and paths for those who walk.
+        let mut intents: Vec<Intent> = (0..self.units.len()).map(|i| self.intent(i)).collect();
+        self.plan_paths(&mut intents);
 
         // 3. Walk or face the target.
         let mv = &self.config.movement;
@@ -351,14 +364,28 @@ impl Sim {
                         self.units[i].facing = facing_of(to);
                     }
                 }
-                Intent::Walk(target) => {
+                Intent::Walk(_) => {
                     let u = &mut self.units[i];
-                    let arrives = matches!(u.order, Order::MoveTo(_) | Order::AttackMove(_));
+                    // Waypoints before the last are passed within a radius.
+                    while u.path.len() > 1 && u.path[0].distance(u.pos) <= mv.waypoint_radius {
+                        u.path.remove(0);
+                    }
+                    let Some(&target) = u.path.first() else {
+                        continue;
+                    };
+                    let last = u.path.len() == 1;
+                    let arrives =
+                        last && matches!(u.order, Order::MoveTo(_) | Order::AttackMove(_));
                     let to = target - u.pos;
                     let dist = to.length();
                     if dist <= mv.arrive_radius {
                         if arrives {
-                            u.order = Order::Idle;
+                            u.set_order(Order::Idle);
+                        } else if last {
+                            // A chase that reached the end of its path
+                            // plans again from here.
+                            u.path.clear();
+                            u.path_goal = None;
                         }
                         continue;
                     }
@@ -367,12 +394,13 @@ impl Sim {
                     u.pos += dir * step;
                     u.facing = facing_of(dir);
                     if !arrives {
+                        walked[i] = Some((target, dist, step, false));
                         continue;
                     }
                     if dist - step <= mv.arrive_radius {
-                        u.order = Order::Idle;
+                        u.set_order(Order::Idle);
                     } else {
-                        walked[i] = Some((target, dist, step));
+                        walked[i] = Some((target, dist, step, true));
                     }
                 }
             }
@@ -389,13 +417,18 @@ impl Sim {
         }
         let mv = &self.config.movement;
         for (u, walked) in self.units.iter_mut().zip(&walked) {
-            let Some((target, before, step)) = *walked else {
+            let Some((target, before, step, arrives)) = *walked else {
                 continue;
             };
             let after = target.distance(u.pos);
-            if after < mv.crowd_arrive_radius && before - after < mv.stall_fraction * step {
-                u.order = Order::Idle;
+            let stalled = before - after < mv.stall_fraction * step;
+            if arrives && after < mv.crowd_arrive_radius && stalled {
+                u.set_order(Order::Idle);
+                continue;
             }
+            // Stuck against something the path didn't expect (a crowd, a
+            // corner): count it, and plan again after a while.
+            u.stalled = if stalled { u.stalled + 1 } else { 0 };
         }
 
         // 5. Fire.
@@ -454,10 +487,62 @@ impl Sim {
                     }
                 }
                 None => {
-                    self.units[i].order = Order::Idle;
+                    self.units[i].set_order(Order::Idle);
                     self.intent(i)
                 }
             },
+        }
+    }
+
+    /// Makes sure every walking unit has a path to its goal (step 2 of
+    /// [`Sim::step`]). A unit plans again when its goal changed (for a
+    /// chase: moved more than `repath_distance`), its path ran out, or it
+    /// has been stuck for `stuck_ticks`. Each player plans at most
+    /// `path_budget` paths per tick, in unit order; a unit over budget
+    /// keeps its old path, or stands still for a tick if it has none.
+    fn plan_paths(&mut self, intents: &mut [Intent]) {
+        if !self.nav.matches(&self.config) {
+            self.nav = NavGrid::build(&self.map, &self.config);
+        }
+        self.pathfinder.begin_tick();
+        let mv = &self.config.movement;
+        let mut budget = [mv.path_budget; 2];
+        for (i, intent) in intents.iter_mut().enumerate() {
+            let Intent::Walk(goal) = *intent else {
+                continue;
+            };
+            let u = &self.units[i];
+            let chase = matches!(u.order, Order::Attack(_));
+            let fresh = match u.path_goal {
+                Some(g) if chase => g.distance(goal) <= mv.repath_distance,
+                Some(g) => g == goal,
+                None => false,
+            };
+            if fresh && !u.path.is_empty() && u.stalled < mv.stuck_ticks {
+                continue;
+            }
+            let b = &mut budget[(u.owner.0 as usize).min(1)];
+            if *b == 0 {
+                if u.path.is_empty() {
+                    *intent = Intent::Stay;
+                }
+                continue;
+            }
+            *b -= 1;
+            let path = self
+                .pathfinder
+                .find(&self.map, &self.nav, &self.config, u.pos, goal);
+            let u = &mut self.units[i];
+            u.path = path;
+            u.path_goal = Some(goal);
+            u.stalled = 0;
+            if u.path.is_empty() {
+                // Already there (or nowhere to go).
+                if matches!(u.order, Order::MoveTo(_) | Order::AttackMove(_)) {
+                    u.set_order(Order::Idle);
+                }
+                *intent = Intent::Stay;
+            }
         }
     }
 
@@ -780,7 +865,11 @@ mod tests {
         assert!(new_centroid.distance(target) < 0.5, "{new_centroid}");
         for (b, a) in before.iter().zip(&after) {
             // Spawn grid is small enough not to be compressed.
-            assert!(((b - centroid) - (a - new_centroid)).length() < 0.5);
+            // Units share one path and fan out to their own goals near the
+            // end, so the last to arrive may settle a little off in the
+            // crowd.
+            let err = ((b - centroid) - (a - new_centroid)).length();
+            assert!(err < 1.0, "offset off by {err}");
         }
         assert!(sim.units().iter().all(|u| u.order == Order::Idle));
     }

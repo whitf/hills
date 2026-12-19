@@ -370,6 +370,18 @@ pub struct Map {
     /// `size_cells` per side.
     ground: Vec<Ground>,
     water_level: f32,
+    /// Whether the terrain, features and grid all have exact 180° symmetry.
+    /// Then cell lookups are made exactly mirror-symmetric too (see
+    /// [`Map::cell_at`]).
+    symmetric: bool,
+}
+
+/// The canonical half for mirror-exact lookups: `true` if `p` should be
+/// looked up through its image `-p`. The same answer as for `-p` would be
+/// wrong; this picks one of each pair (`x > 0`, or `x == 0` and `z >= 0`,
+/// is canonical).
+pub(crate) fn mirror_flip(p: Vec2) -> bool {
+    p.x < 0.0 || (p.x == 0.0 && p.y < 0.0)
 }
 
 impl Map {
@@ -377,6 +389,7 @@ impl Map {
     pub fn bare(terrain: Terrain) -> Self {
         let n = (terrain.size_cells as usize).pow(2);
         Self {
+            symmetric: terrain.is_symmetric(),
             terrain,
             features: Vec::new(),
             ground: vec![Ground::Open; n],
@@ -392,6 +405,7 @@ impl Map {
             features,
             ground: Vec::new(),
             water_level: params.water_level,
+            symmetric: false,
         };
         map.ground = map.rasterize(params);
         map
@@ -409,7 +423,13 @@ impl Map {
         for k in 0..len / 2 {
             map.ground[len - 1 - k] = map.ground[k];
         }
+        map.symmetric = true;
         map
+    }
+
+    /// Whether the map has exact 180° symmetry (generated maps do).
+    pub fn is_symmetric(&self) -> bool {
+        self.symmetric
     }
 
     pub fn terrain(&self) -> &Terrain {
@@ -439,8 +459,18 @@ impl Map {
         &self.ground
     }
 
-    /// The cell containing `p`, or `None` off the map.
+    /// The cell containing `p`, or `None` off the map. On a symmetric map,
+    /// the cell for `-p` is exactly the image of the cell for `p`, even for
+    /// points on a cell border.
     pub fn cell_at(&self, p: Vec2) -> Option<(usize, usize)> {
+        if self.symmetric && mirror_flip(p) {
+            let max = self.cells() - 1;
+            return self.cell_at_unflipped(-p).map(|(x, z)| (max - x, max - z));
+        }
+        self.cell_at_unflipped(p)
+    }
+
+    fn cell_at_unflipped(&self, p: Vec2) -> Option<(usize, usize)> {
         let g = (p + Vec2::splat(self.terrain.half_extent())) / self.terrain.cell_size;
         let n = self.cells() as f32;
         if !(g.x >= 0.0 && g.y >= 0.0 && g.x <= n && g.y <= n) {

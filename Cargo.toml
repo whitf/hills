@@ -47,5 +47,10 @@ all = { level = "warn", priority = -1 }
 [profile.dev.package."*"]
 opt-level = 2
 
+# The sim's pathfinding is slow unoptimized (the mirrored-battle test took
+# 24 s). Light optimization keeps it debuggable.
+[profile.dev.package.hills-sim]
+opt-level = 1
+
 [profile.release]
 lto = "thin"

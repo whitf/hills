@@ -74,8 +74,11 @@ fn a_unit_walking_into_a_wall_stops_at_it() {
     }
     let u = sim.unit(id(0)).unwrap();
     let r = sim.config().unit.radius;
-    // The wall (9.65..10.35) blocks cells 9 and 10 (x = 9..11).
-    assert!((u.pos.x - (9.0 - r)).abs() < 0.05, "{}", u.pos);
+    // The wall (9.65..10.35) blocks cells 9 and 10 (x = 9..11). The goal is
+    // unreachable, so the unit walks to the reachable cell nearest it (the
+    // last one a unit fits in, centered at 7.5) and stops there.
+    assert!(u.pos.x > 7.0 && u.pos.x <= 9.0 - r, "{}", u.pos);
+    assert_eq!(u.order, Order::Idle);
     assert_eq!(sim.map().penetration(u.pos, r), 0.0);
 }
 

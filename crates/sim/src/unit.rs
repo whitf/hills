@@ -62,9 +62,24 @@ pub struct Unit {
     /// Seconds until the unit can fire again. Counts down every tick,
     /// moving or not.
     pub cooldown: f32,
+    /// Waypoints still to walk, the last one the (possibly adjusted) goal.
+    pub path: Vec<Vec2>,
+    /// The goal `path` was planned for; `None` means plan again.
+    pub path_goal: Option<Vec2>,
+    /// Ticks in a row the unit walked without getting closer to its next
+    /// waypoint. Enough of them and it plans again.
+    pub stalled: u32,
 }
 
 impl Unit {
+    /// Gives the unit a new order and forgets its path.
+    pub fn set_order(&mut self, order: Order) {
+        self.order = order;
+        self.path.clear();
+        self.path_goal = None;
+        self.stalled = 0;
+    }
+
     /// An idle unit at full health, ready to fire.
     pub fn new(id: UnitId, owner: PlayerId, pos: Vec2, facing: f32, stats: &UnitStats) -> Self {
         Self {
@@ -75,6 +90,9 @@ impl Unit {
             order: Order::Idle,
             hp: stats.max_hp,
             cooldown: 0.0,
+            path: Vec::new(),
+            path_goal: None,
+            stalled: 0,
         }
     }
 }
