@@ -236,7 +236,10 @@ mod tests {
                 owner: PlayerId(0),
                 pos: Vec2::new(x, 0.0),
                 facing,
+                hp: 100.0,
+                order: hills_sim::OrderKind::Idle,
             }],
+            ..Snapshot::empty(tick)
         }
     }
 

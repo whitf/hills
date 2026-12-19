@@ -160,6 +160,8 @@ impl Running {
 
         let mut server = spawn_embedded(ServerConfig {
             seed,
+            // Offline play: live tuning and restart are allowed.
+            allow_debug: true,
             ..ServerConfig::default()
         })?;
         let conns = std::mem::take(&mut server.connections);

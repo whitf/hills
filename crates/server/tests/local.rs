@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use hills_proto::{ClientMsg, PROTOCOL_VERSION, ServerMsg, Snapshot};
 use hills_server::{LocalTransport, Server, ServerConfig, spawn_embedded};
-use hills_sim::{Command, PlayerId, Team, Terrain, Vec2};
+use hills_sim::{Command, Event, PlayerId, Team, Terrain, Vec2};
 
 fn hello(conn: &hills_server::LocalConnection) {
     conn.send(ClientMsg::Hello {
@@ -147,4 +147,99 @@ fn embedded_server_ticks_and_shuts_down() {
     // The server thread is gone, so the connection reports it once drained.
     while let Ok(Some(_)) = conns[0].try_recv_checked() {}
     assert!(conns[0].try_recv_checked().is_err());
+}
+
+#[test]
+fn a_fight_shows_up_in_snapshots() {
+    let (transport, conns) = LocalTransport::new(&[PlayerId(0), PlayerId(1)]);
+    let mut server = Server::new(ServerConfig::default(), transport);
+    for conn in &conns {
+        hello(conn);
+    }
+    server.tick();
+    let center = server.sim().terrain().center();
+    for conn in &conns {
+        let player = conn.player();
+        let units = server
+            .sim()
+            .units()
+            .iter()
+            .filter(|u| u.owner == player)
+            .map(|u| u.id)
+            .collect();
+        conn.send(ClientMsg::Command(Command::AttackMove {
+            units,
+            target: center,
+        }))
+        .unwrap();
+    }
+    let (mut saw_projectile, mut saw_damage, mut saw_hit) = (false, false, false);
+    for _ in 0..2000 {
+        server.tick();
+        for msg in drain(&conns[0]) {
+            let ServerMsg::Snapshot(s) = msg else {
+                continue;
+            };
+            saw_projectile |= !s.projectiles.is_empty();
+            saw_damage |= s.units.iter().any(|u| u.hp < 100.0);
+            saw_hit |= s.events.iter().any(|e| matches!(e, Event::Hit { .. }));
+        }
+        drain(&conns[1]);
+        if saw_projectile && saw_damage && saw_hit {
+            return;
+        }
+    }
+    panic!("projectile {saw_projectile}, damage {saw_damage}, hit {saw_hit}");
+}
+
+#[test]
+fn debug_messages_need_allow_debug() {
+    for allow_debug in [false, true] {
+        let (transport, conns) = LocalTransport::new(&[PlayerId(0)]);
+        let config = ServerConfig {
+            allow_debug,
+            ..ServerConfig::default()
+        };
+        let mut server = Server::new(config, transport);
+        hello(&conns[0]);
+        server.tick();
+
+        let mut tuning = server.sim().config().clone();
+        tuning.unit.base_damage = 42.0;
+        conns[0]
+            .send(ClientMsg::DebugSetConfig(Box::new(tuning)))
+            .unwrap();
+        let before: Vec<_> = server.sim().units().iter().map(|u| u.id).collect();
+        conns[0].send(ClientMsg::DebugRestart).unwrap();
+        server.tick();
+
+        let damage = server.sim().config().unit.base_damage;
+        let restarted = server.sim().units().iter().all(|u| !before.contains(&u.id));
+        assert_eq!(server.sim().tick(), 2);
+        if allow_debug {
+            assert_eq!(damage, 42.0);
+            assert!(restarted);
+        } else {
+            assert_eq!(damage, 10.0);
+            assert!(!restarted);
+        }
+    }
+}
+
+#[test]
+fn invalid_tuning_is_rejected() {
+    let (transport, conns) = LocalTransport::new(&[PlayerId(0)]);
+    let config = ServerConfig {
+        allow_debug: true,
+        ..ServerConfig::default()
+    };
+    let mut server = Server::new(config, transport);
+    hello(&conns[0]);
+    let mut tuning = server.sim().config().clone();
+    tuning.unit.move_speed = -1.0;
+    conns[0]
+        .send(ClientMsg::DebugSetConfig(Box::new(tuning)))
+        .unwrap();
+    server.tick();
+    assert_eq!(server.sim().config().unit.move_speed, 6.0);
 }

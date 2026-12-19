@@ -1,7 +1,6 @@
 # M2 — Hill mechanics & combat
 
-**Branch:** `m2-hill-combat` (planning) · **Status:** decisions agreed;
-M2a in progress
+**Branch:** `m2-hill-combat` (planning) · **Status:** M2a done; M2b next
 
 M2 ships in two parts, the same way as M1:
 
@@ -209,21 +208,38 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 4 — proto and server
 
-- [ ] `UnitSnapshot` gains `hp` and `order_kind` (enough for the client
+- [x] `UnitSnapshot` gains `hp` and `order_kind` (enough for the client
   to show hold and attack-move). `Snapshot` gains `projectiles:
   Vec<ProjectileSnapshot { id, pos: Vec3, aim: Vec3 }>`, `events:
   Vec<Event>` and `outcome`. Bump `PROTOCOL_VERSION` to 2.
-- [ ] `ClientMsg::DebugSetConfig(SimConfig)`, and `ClientMsg::DebugRestart`
+- [x] `ClientMsg::DebugSetConfig(SimConfig)`, and `ClientMsg::DebugRestart`
   for the match-over button. Applied only when
   `ServerConfig::allow_debug`. The terrain section is ignored (terrain
   can't change mid-match). `Sim::set_config` validates (positive speeds,
   min ≤ max multipliers) and rejects bad values with a log message.
-- [ ] `--battle` flag for the headless binary (Done when, M2a item 8),
+- [x] `--battle` flag for the headless binary (Done when, M2a item 8),
   plus the CI step `cargo run -p hills-server -- --battle --ticks 6000` so
   it can't hang.
-- [ ] Integration tests: a snapshot shows HP dropping and a projectile in
+- [x] Integration tests: a snapshot shows HP dropping and a projectile in
   flight; `DebugSetConfig` is ignored when not allowed and applied when
   allowed.
+
+*Notes:*
+
+- *`DebugSetConfig` carries a `Box<SimConfig>`. `Snapshot::empty(tick)`
+  helps tests. `Server::apply_as` injects commands for tools (`--battle`)
+  with the same validation as the transport.*
+- *`--battle` runs unthrottled: a full 20v20 match takes about 55 ms of
+  wall time in a debug build. Matches last 55–75 s of game time.*
+- ***Symmetry finding.*** *With mirrored orders on the symmetric map, 40
+  seeds gave A 8, B 18 and 14 draws. Swapping the unit order changed
+  nothing (the sim doesn't depend on unit order). Swapping the spawn
+  corners flipped it to A 18, B 8, so the edge goes to whoever starts at
+  high `x`, not to a team. It comes from f32 rounding, which is coarser far
+  from the origin (positions near x≈220 against x≈36), and it only matters
+  when both sides give exactly mirrored orders. Real players won't, so it's
+  not fixed here. If it ever matters (replays, AI mirror tests), store
+  positions relative to the map center so both sides round alike.*
 
 **M2a ends here.** Merge into `master`, then branch `m2b-combat-client`.
 
