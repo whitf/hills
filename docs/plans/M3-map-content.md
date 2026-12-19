@@ -1,0 +1,289 @@
+# M3 — Map content
+
+**Branch:** `m3-map-content` (planning) · **Status:** draft, decisions
+pending sign-off
+
+M3 ships in three parts. The first two are headless, like M1a and M2a:
+
+| Part | Branch | Phases | Nature |
+|---|---|---|---|
+| **M3a** | `m3a-map-pathing` | 1–5 | `sim`, `proto`, `server`. Centered coordinates, map features, obstacle collision, blocked shots, slope-weighted pathfinding. Headless and unit-tested. |
+| **M3b** | `m3b-ai` | 6–8 | New `hills-ai` crate, AI seats in the server. Headless; AI-vs-AI battles in tests and CI. |
+| **M3c** | `m3c-content-client` | 9–13 | `client`: `.glb` loading and instanced meshes, the models, features and water on screen, shadows, opponent choice. |
+
+## Goal
+
+Give the hills something to fight around, and give the player someone to
+fight. Maps get trees, water, ruins and buildings with the movement and
+projectile rules from DESIGN.md's map-features table. Units find their own
+way around obstacles, preferring routes that are fast under the slope rule.
+An AI opponent plays a whole match offline. Placeholder shapes are replaced
+by real low-poly models.
+
+## Done when
+
+### M3a (headless)
+
+1. The world origin is the map center, so the 180° rotation is exact
+   negation. A fully mirrored battle (same orders, rotated) ends in an
+   exact mirror: every seed in a 40-seed test is a draw, or the two sides'
+   survivors mirror each other. This fixes the M2 corner bias.
+2. Maps carry features: tree clumps, water (deep and shallow), ruins (low
+   walls) and buildings. They're generated from the seed with exact 180°
+   symmetry, and a test checks the symmetry and the feature counts.
+3. Units can't enter trees, deep water, ruins or buildings. Shallow water
+   slows them (config). Separation can't push a unit into an obstacle.
+4. Buildings stop projectiles. Trees, ruins and water don't (DESIGN.md
+   start values). Units only fire with a clear line past buildings.
+5. Move, attack and attack-move orders path around obstacles with grid
+   A*. Edge costs are travel time under the DESIGN.md slope formula, so a
+   path along a ridge beats one straight over a hill when it's faster, and
+   a ford beats a long detour. Tests cover each case.
+6. Pathing is fast enough: 40 units repathing in one tick stays under 5 ms
+   in a release build (measured, noted here).
+7. The client can rebuild the same map from what `Welcome` sends (seed,
+   params, hash), as with terrain now. `hills-server --battle` plays on a
+   map with features. CI is green.
+
+### M3b (headless)
+
+1. A `hills-ai` crate reads the sim and sends ordinary `Command`s, the
+   same ones a player sends. It can't touch sim state.
+2. The server can fill a seat with an AI. `hills-server --battle --ai
+   a,b` plays AI against AI.
+3. The AI plays a sensible match: it groups up, takes nearby high ground,
+   attack-moves when the enemy is close, focuses fire, and pulls badly
+   damaged units back. It acts a few times per second, not every tick.
+4. Tests: the AI beats an army that just stands still; it beats the M2
+   behavior (one attack-move to the center) on most of 20 seeds; AI vs AI
+   always ends within the tick limit and mirrored AI vs AI is fair under
+   done-when M3a.1. CI runs an AI-vs-AI battle.
+
+### M3c (client)
+
+1. `.glb` models load with `gltf` and draw with GPU instancing, one draw
+   call per mesh. Units get their team color through the instance data.
+2. Models for the unit, two tree kinds, a ruin wall piece and two building
+   kinds are in `assets/models/`, with their sources (decision 6).
+3. Water draws as a flat translucent surface; shallow water reads
+   differently from deep.
+4. One directional light with a shadow map (ARCHITECTURE.md). Units,
+   trees and buildings cast shadows on the terrain.
+5. Offline play starts against the AI by default. `--opponent none` keeps
+   the M2 sandbox, and the debug panel can switch at restart.
+6. Debug overlay: a toggle draws selected units' paths.
+7. Performance holds: ≥ 60 FPS in a debug build with 40 units and a full
+   map of features. Reference screenshots in `docs/screenshots/`. CI is
+   green.
+
+## Out of scope for M3
+
+Hand-authored map files and a map editor (procedural maps only).
+Elevation affecting range, line of sight through terrain and fog of war.
+Unit animation (models are static meshes, tilted to the slope). Trees
+blocking shots, destructible buildings. Formations and flow fields. AI
+difficulty levels beyond the knobs in its config. Camera rotation.
+Networking (M4) and the match lobby (M5).
+
+## Decisions (proposed)
+
+These need sign-off before M3a starts.
+
+1. **Center the world origin.** The map spans `-128..128` m on x and z
+   instead of `0..256`. The 180° rotation becomes `p → -p`, which is exact
+   in floating point, so mirrored play can't drift. This fixes the M2
+   finding at its cause. It touches terrain indexing, spawns, the
+   client's camera defaults and the `--camera` flag. *(Phase 1)*
+2. **Features are obstacles on the terrain grid.** Each feature is a shape
+   (circle for trees, oriented box for walls and buildings). The sim
+   rasterizes them into a per-cell `Ground` grid at the terrain's 1 m
+   resolution: `Open`, `Shallow`, `Blocked`. Movement and pathing read the
+   grid; projectile blocking uses the building shapes themselves, so
+   shots aren't stopped by cell corners. *(Phase 2)*
+3. **Water comes from the heightmap.** Generation carves one symmetric
+   river valley that crosses between the armies, with two or more fords.
+   Cells below `water_level` are water: shallower than `deep_depth` is
+   `Shallow` (speed × `shallow_speed_mult`, start 0.5), deeper is
+   `Blocked`. A unit in a ford stands low, so it also takes the elevation
+   damage penalty: no extra rule needed. *(Phase 2)*
+4. **Clear line of fire.** A unit won't acquire or fire at a target when
+   the straight line between them crosses a building. An explicit attack
+   keeps chasing until it has a clear shot. Shots already in flight that
+   meet a building stop there. *(Phase 3)*
+5. **Own A\*, not the `pathfinding` crate.** 8-connected grid, octile
+   heuristic scaled by the fastest possible speed (so it stays
+   admissible), edge cost = distance / (slope multiplier × ground
+   multiplier), so uphill costs more than downhill. Obstacles are grown
+   by the unit radius before searching. Paths are smoothed by dropping a
+   waypoint only when the straight line is obstacle-free *and* no slower.
+   Each unit paths to its own group goal; goals inside obstacles snap to
+   the nearest open cell. Chasing units repath when their target moved
+   more than a few meters. Ties break on cell index, for determinism.
+   Writing it ourselves keeps tie-breaking and direction-dependent costs
+   under control, and it's about 150 lines. *(Phase 4)*
+6. **Models are Blender Python scripts.** Each model is a script in
+   `assets/src/` that builds a low-poly mesh and exports `.glb`, run with
+   `blender -b -P`. Both the script and the exported `.glb` are committed,
+   so building the game never needs Blender, and I can write and change
+   the models myself. This needs Blender on this machine (`sudo dnf
+   install blender`). If you'd rather model them by hand, I'll use
+   generated placeholder `.glb`s and wire up whatever you export. *(Phase
+   10)*
+7. **The AI is its own crate and plays fair.** `hills-ai` depends only on
+   `hills-sim`; it reads `&Sim` and returns `Vec<Command>`, which the
+   server validates like any player's. It sees everything, but so does a
+   player (no fog yet). It decides every 5 ticks (4 Hz) and is seeded and
+   deterministic. Its tuning lives in an `AiConfig`. *(Phases 6–7)*
+8. **AI in the client goes through the server.** The embedded server runs
+   the AI seat; the client never runs the AI itself. The same path will
+   later let a dedicated server fill an empty seat. *(Phases 6 and 12)*
+
+## Dependencies to add
+
+| Crate | Version | Used by |
+|---|---|---|
+| `gltf` | 1.4 | client (M3c) |
+
+Nothing new in `sim` or `ai`.
+
+---
+
+## M3a tasks (branch `m3a-map-pathing`)
+
+Each phase ends compiling, tested and committed.
+
+### Phase 1 — centered coordinates
+
+- [ ] `Terrain`: the grid spans `-extent/2..extent/2`. `center()` is
+  `Vec2::ZERO`; `rotate_half_turn(p) = -p`. Indexing, `bounds`, `clamp`
+  and `height_at` move with it.
+- [ ] Spawns, `group_goals`, `--battle` targets and the client's camera
+  defaults, `--camera` and screenshot commands follow. Update
+  ARCHITECTURE.md's coordinates section.
+- [ ] Test: a mirrored 20v20 battle over 40 seeds ends with mirrored
+  survivors every time (done-when 1). Record the result here, next to
+  the M2 numbers.
+
+### Phase 2 — map features
+
+- [ ] `map.rs` (new): `Feature { kind: Tree | Ruin | Building(kind) |
+  .., shape }`, `MapLayout { features }`, `Ground { Open, Shallow, Blocked
+  }` grid.
+- [ ] `MapParams` in `SimConfig` (counts, sizes, `water_level`,
+  `deep_depth`, river width and ford count, keep-out radius around
+  spawns). Generation places features in one half and copies each to its
+  rotated image; the river is carved into the heightmap before rescaling.
+- [ ] `Map` bundles `Terrain`, `MapLayout` and the ground grid, with one
+  `content_hash`. `Sim` owns a `Map`.
+- [ ] Tests: exact symmetry of features and grid; spawns are open;
+  every feature kind appears; the two spawns are connected (a flood fill,
+  before A* exists).
+
+### Phase 3 — obstacles and blocked shots
+
+- [ ] Walking and separation resolve against blocked cells (push a unit's
+  circle out of blocked cells); clamping still keeps units on the map.
+- [ ] `shallow_speed_mult` applies on shallow cells, multiplied with the
+  slope multiplier.
+- [ ] Line-of-fire test against building shapes (segment vs oriented box)
+  for targeting and firing (decision 4); projectiles that cross a
+  building are removed with a `Blocked` event.
+- [ ] Tests: a unit walking into a wall stops at it; separation next to a
+  wall never ends inside it; a ford crossing takes the expected time; a
+  unit behind a building isn't targeted; a shot through a building is
+  stopped.
+
+### Phase 4 — pathfinding
+
+- [ ] `path.rs` (new): A* per decision 5, over the radius-grown grid, with
+  a reusable scratch buffer so searches don't allocate.
+- [ ] Units carry a path (waypoints) for `MoveTo`, `AttackMove` and
+  `Attack`. Walking steers to the next waypoint; arrival and crowd-stall
+  rules apply at the last one.
+- [ ] Repath when the goal changes, when a chased target moves more than
+  `repath_distance`, or when a unit has made no progress for
+  `stuck_ticks`. Tuning in `MovementTuning`.
+- [ ] Tests: path around a wall; ridge route beats climbing over a hill
+  when faster (and not when slower); ford beats the long way; no path
+  through deep water; goal inside a building snaps outside; same inputs
+  give the same path.
+- [ ] Measure 40 simultaneous repaths in release; note it here
+  (done-when 6).
+
+### Phase 5 — proto, server and finish
+
+- [ ] `Welcome` sends map params and the map hash; the client rebuilds the
+  map and checks the hash. Protocol version 4.
+- [ ] `Snapshot` events include `Blocked`. Units' current paths are not
+  sent (the client draws them only for its own units, from a debug
+  message, in M3c).
+- [ ] `--battle` runs on a featured map. Update DESIGN.md's map-features
+  table with what was built. CI green.
+
+## M3b tasks (branch `m3b-ai`)
+
+### Phase 6 — the AI crate and AI seats
+
+- [ ] `crates/ai` (`hills-ai`): `Ai::new(team, seed, AiConfig)`,
+  `Ai::think(&Sim) -> Vec<Command>`, called every `think_ticks` (5).
+- [ ] `ServerConfig` seats: `Seat::Human | Seat::Ai(AiConfig)`. AI
+  commands go through the same validation as a player's.
+- [ ] `hills-server --battle --ai a,b`.
+
+### Phase 7 — behavior
+
+- [ ] Army state: centroid, spread, health; enemy state likewise.
+- [ ] Plan: pick a high-ground point near the center line, reachable
+  before the enemy, scored by height and distance (uses the sim's
+  terrain and pathing). Gather there, hold, and attack-move when the
+  enemy comes within a threshold or is weaker.
+- [ ] Micro: focus fire on the lowest-HP enemy in range; pull units below
+  `retreat_hp` back behind the group; with `kite` on, step back while
+  reloading if an enemy is closer than `kite_distance`.
+- [ ] All thresholds in `AiConfig`.
+
+### Phase 8 — tests and finish
+
+- [ ] Tests per done-when M3b.4. CI runs `--battle --ai a,b`.
+- [ ] Record win rates and match lengths here.
+
+## M3c tasks (branch `m3c-content-client`)
+
+### Phase 9 — glTF and instancing
+
+- [ ] `render/mesh.rs`: load `.glb` (positions, normals, vertex colors;
+  one primitive per mesh is enough), one instance buffer per mesh, a
+  shared lit shader. A material named `team` takes the instance's team
+  color.
+- [ ] Assets load from `assets/models/` next to the workspace; missing
+  files fall back to the M1 placeholder shapes with a warning.
+
+### Phase 10 — the models
+
+- [ ] Per decision 6: `assets/src/*.py` and exported `.glb` for the unit,
+  two trees, a ruin wall piece and two buildings. Low-poly, flat-shaded,
+  vertex-colored, sized in meters to the sim's shapes.
+- [ ] `assets/README.md`: how to rebuild them.
+
+### Phase 11 — features, water and shadows
+
+- [ ] Features draw from the client's rebuilt `MapLayout`, tilted to the
+  terrain for small features and level for buildings.
+- [ ] Water: one plane at `water_level`, alpha-blended, darker where
+  deep (depth from the heightmap in the shader).
+- [ ] Shadow map: one directional light, fitted to the map, sampled by
+  the terrain, mesh and water shaders.
+
+### Phase 12 — opponent and debug
+
+- [ ] `--opponent ai|none`, default `ai`; the debug panel's choice takes
+  effect at restart.
+- [ ] Path overlay toggle: the server sends the client its own units'
+  paths when `allow_debug` is on.
+
+### Phase 13 — finish
+
+- [ ] Measure FPS with 40 units and a full map (done-when M3c.7); note it
+  here.
+- [ ] Screenshots: a map overview and a fight at a ford. Update README
+  and this plan. CI green.
