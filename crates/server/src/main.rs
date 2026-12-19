@@ -72,11 +72,11 @@ fn main() -> Result<()> {
     };
     let mut server = Server::new(config, transport);
     log::info!(
-        "hills-server: protocol v{}, {} Hz, seed {}, terrain hash {:016x}",
+        "hills-server: protocol v{}, {} Hz, seed {}, map hash {:016x}",
         hills_proto::PROTOCOL_VERSION,
         hills_sim::TICK_HZ,
         args.seed,
-        server.sim().terrain().content_hash()
+        server.sim().map().content_hash()
     );
 
     if args.battle {

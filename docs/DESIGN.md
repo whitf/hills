@@ -97,10 +97,13 @@ war exists. Deferred.
 
 | Feature | Blocks movement | Blocks projectiles | Notes |
 |---|---|---|---|
-| Trees | yes | partially? | Clumps make soft cover. Start with "no", then playtest. |
-| Water | yes (deep) / slows (shallow) | no | Shallow fords are interesting chokepoints. |
-| Ruins (low walls) | yes | no | Cover for movement only. |
-| Buildings | yes | yes | Hard cover. |
+| Trees | yes | no (for now) | Clumps of 5–10. Soft cover: they shape movement, not fire. |
+| Water | yes (deep) / slows (shallow, ×0.5) | no | A winding river crosses the map between the armies, with three fords. A unit in a ford stands low, so it also takes the elevation penalty. |
+| Ruins (low walls) | yes | no | Two or three wall segments on the sides of a square. Cover for movement only. |
+| Buildings (houses, towers) | yes | yes | Hard cover. Units don't target or fire at an enemy behind one. |
+
+As built in M3a: maps are generated from the seed (no hand-made maps
+yet). Features stay out of the water and 30 m clear of the spawns.
 
 Maps have **180° rotational symmetry** about the center, spawns included, so
 neither side starts with better high ground. (Rotational rather than mirror

@@ -1,6 +1,6 @@
 # M3 — Map content
 
-**Branch:** `m3-map-content` (planning) · **Status:** decisions agreed; M3a in progress
+**Branch:** `m3-map-content` (planning) · **Status:** M3a done
 
 M3 ships in three parts. The first two are headless, like M1a and M2a:
 
@@ -276,11 +276,16 @@ Each phase ends compiling, tested and committed.
 
 - [x] `Welcome` sends map params and the map hash; the client rebuilds the
   map and checks the hash. Protocol version 4. *Done in Phase 2.*
-- [ ] `Snapshot` events include `Blocked`. Units' current paths are not
+- [x] `Snapshot` events include `Blocked`. Units' current paths are not
   sent (the client draws them only for its own units, from a debug
-  message, in M3c).
-- [ ] `--battle` runs on a featured map. Update DESIGN.md's map-features
-  table with what was built. CI green.
+  message, in M3c). *No `Blocked` event (see Phase 3). Paths aren't
+  sent.*
+- [x] `--battle` runs on a featured map. Update DESIGN.md's map-features
+  table with what was built. CI green. *`--battle` (default seed) plays
+  to a draw at tick 1276 in 30 ms, with the armies trading fire across
+  the river. The server logs the map hash now. The game still runs, but
+  features and water aren't drawn until M3c, so units walk round things
+  you can't see yet.*
 
 ## M3b tasks (branch `m3b-ai`)
 
