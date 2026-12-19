@@ -1,8 +1,10 @@
 //! The heightmap.
 //!
 //! A regular grid of `(size_cells + 1)²` height samples covering
-//! `[0, size_cells · cell_size]²` on the ground plane `(x, z)`. Heights
-//! between samples are bilinear.
+//! `[-e/2, e/2]²` on the ground plane `(x, z)`, where `e = size_cells ·
+//! cell_size`. The world origin is the map center, so the map's 180°
+//! rotation is `p → -p`, which is exact in floating point. Heights between
+//! samples are bilinear.
 
 use glam::{Vec2, Vec3};
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
@@ -64,24 +66,25 @@ impl TerrainParams {
         self.size_cells as f32 * self.cell_size
     }
 
+    /// The map center: the world origin.
     pub fn center(&self) -> Vec2 {
-        Vec2::splat(self.extent() * 0.5)
+        Vec2::ZERO
     }
 
     /// Where a team's army spawns. Team B's center is team A's rotated 180°
     /// about the map center.
     pub fn spawn_center(&self, team: Team) -> Vec2 {
-        let a = Vec2::new(self.spawn_inset, self.extent() * 0.5);
+        let a = Vec2::new(self.spawn_inset - self.extent() * 0.5, 0.0);
         match team {
             Team::A => a,
-            Team::B => rotate_half_turn(a, self.center()),
+            Team::B => rotate_half_turn(a),
         }
     }
 }
 
-/// `2·center − p`: the point's image under the map's 180° rotation.
-pub fn rotate_half_turn(p: Vec2, center: Vec2) -> Vec2 {
-    2.0 * center - p
+/// `-p`: the point's image under the map's 180° rotation about the center.
+pub fn rotate_half_turn(p: Vec2) -> Vec2 {
+    -p
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,35 +93,61 @@ pub struct Terrain {
     pub size_cells: u32,
     /// Meters per cell.
     pub cell_size: f32,
-    /// Row-major samples, `heights[z * (size_cells + 1) + x]`.
-    pub heights: Vec<f32>,
+    /// Row-major samples, `heights[z * (size_cells + 1) + x]`. Sample
+    /// `(x, z)` sits at `(x, z) · cell_size - extent / 2`.
+    heights: Vec<f32>,
+    /// Whether every sample equals its 180° image. Then lookups evaluate a
+    /// point and its image identically (see [`Terrain::height_at`]).
+    symmetric: bool,
 }
 
 impl Terrain {
     /// A flat terrain at height `h`.
     pub fn flat(size_cells: u32, cell_size: f32, h: f32) -> Self {
         let n = (size_cells as usize + 1).pow(2);
+        Self::from_samples(size_cells, cell_size, vec![h; n])
+    }
+
+    /// Builds a terrain from row-major samples (see [`Terrain::sample`]).
+    pub fn from_samples(size_cells: u32, cell_size: f32, heights: Vec<f32>) -> Self {
+        assert_eq!(heights.len(), (size_cells as usize + 1).pow(2));
+        assert!(size_cells > 0 && cell_size > 0.0);
+        let len = heights.len();
+        let symmetric = (0..len / 2).all(|k| heights[k] == heights[len - 1 - k]);
         Self {
             size_cells,
             cell_size,
-            heights: vec![h; n],
+            heights,
+            symmetric,
         }
+    }
+
+    /// The row-major height samples.
+    pub fn heights(&self) -> &[f32] {
+        &self.heights
+    }
+
+    /// Whether the terrain has exact 180° symmetry.
+    pub fn is_symmetric(&self) -> bool {
+        self.symmetric
     }
 
     /// Builds a terrain from a height function sampled at each grid point.
     pub fn from_fn(size_cells: u32, cell_size: f32, f: impl Fn(Vec2) -> f32) -> Self {
         let side = size_cells as usize + 1;
+        let half = size_cells as f32 * cell_size * 0.5;
         let mut heights = Vec::with_capacity(side * side);
         for z in 0..side {
             for x in 0..side {
-                heights.push(f(Vec2::new(x as f32, z as f32) * cell_size));
+                heights.push(f(Vec2::new(x as f32, z as f32) * cell_size - half));
             }
         }
-        Self {
-            size_cells,
-            cell_size,
-            heights,
-        }
+        Self::from_samples(size_cells, cell_size, heights)
+    }
+
+    /// The ground position of grid sample `(x, z)`.
+    pub fn sample_pos(&self, x: usize, z: usize) -> Vec2 {
+        Vec2::new(x as f32, z as f32) * self.cell_size - self.extent() * 0.5
     }
 
     /// Generates gently rolling hills: a low central ridge plus fBm Perlin
@@ -138,7 +167,7 @@ impl Terrain {
         let noise_at = |p: Vec2| fbm.get([p.x as f64, p.y as f64]) as f32;
 
         let mut terrain = Self::from_fn(params.size_cells, params.cell_size, |p| {
-            let q = rotate_half_turn(p, center);
+            let q = rotate_half_turn(p);
             let n = 0.5 * (noise_at(p) + noise_at(q));
             let dx = (p.x - center.x) / params.ridge_width;
             let ridge = params.ridge_height * (-dx * dx).exp();
@@ -173,6 +202,7 @@ impl Terrain {
         for h in &mut terrain.heights {
             *h = (*h - lo) * scale;
         }
+        terrain.symmetric = true;
         terrain
     }
 
@@ -186,25 +216,32 @@ impl Terrain {
         self.size_cells as f32 * self.cell_size
     }
 
+    /// The map center: the world origin.
     pub fn center(&self) -> Vec2 {
-        Vec2::splat(self.extent() * 0.5)
+        Vec2::ZERO
+    }
+
+    /// Half the side length: the map spans `-half..=half` on both axes.
+    pub fn half_extent(&self) -> f32 {
+        self.extent() * 0.5
     }
 
     /// `(min, max)` corners of the map on the ground plane.
     pub fn bounds(&self) -> (Vec2, Vec2) {
-        (Vec2::ZERO, Vec2::splat(self.extent()))
+        let h = self.half_extent();
+        (Vec2::splat(-h), Vec2::splat(h))
     }
 
     pub fn contains(&self, p: Vec2) -> bool {
-        let e = self.extent();
-        (0.0..=e).contains(&p.x) && (0.0..=e).contains(&p.y)
+        let h = self.half_extent();
+        (-h..=h).contains(&p.x) && (-h..=h).contains(&p.y)
     }
 
     /// Clamps a point into the map, keeping it at least `margin` meters from
-    /// the edges.
+    /// the edges. Symmetric: `clamp(-p) == -clamp(p)`.
     pub fn clamp(&self, p: Vec2, margin: f32) -> Vec2 {
-        let e = self.extent();
-        p.clamp(Vec2::splat(margin), Vec2::splat(e - margin))
+        let h = self.half_extent() - margin;
+        p.clamp(Vec2::splat(-h), Vec2::splat(h))
     }
 
     /// The height sample at grid point `(x, z)`.
@@ -216,15 +253,26 @@ impl Terrain {
     /// position within it.
     fn locate(&self, p: Vec2) -> (usize, usize, Vec2) {
         let max = self.size_cells as f32;
-        let g = (p / self.cell_size).clamp(Vec2::ZERO, Vec2::splat(max));
+        let g = ((p + Vec2::splat(self.half_extent())) / self.cell_size)
+            .clamp(Vec2::ZERO, Vec2::splat(max));
         // The last cell owns the far edge.
         let cx = (g.x.floor() as usize).min(self.size_cells as usize - 1);
         let cz = (g.y.floor() as usize).min(self.size_cells as usize - 1);
         (cx, cz, g - Vec2::new(cx as f32, cz as f32))
     }
 
-    /// Bilinear height at `p` (clamped into the map), in meters.
+    /// On a symmetric terrain, which of `p` and `-p` lookups evaluate, so
+    /// both give bit-identical results: `true` means evaluate at `-p`. The
+    /// choice is the same for `p` and `-p` (the canonical one has `x > 0`,
+    /// or `x == 0` and `z >= 0`).
+    fn flip(&self, p: Vec2) -> bool {
+        self.symmetric && (p.x < 0.0 || (p.x == 0.0 && p.y < 0.0))
+    }
+
+    /// Bilinear height at `p` (clamped into the map), in meters. On a
+    /// symmetric terrain, `height_at(-p) == height_at(p)` exactly.
     pub fn height_at(&self, p: Vec2) -> f32 {
+        let p = if self.flip(p) { -p } else { p };
         let (x, z, t) = self.locate(p);
         let h00 = self.sample(x, z);
         let h10 = self.sample(x + 1, z);
@@ -235,8 +283,16 @@ impl Terrain {
         a + (b - a) * t.y
     }
 
-    /// `(∂h/∂x, ∂h/∂z)` of the bilinear surface at `p`: rise per meter.
+    /// `(∂h/∂x, ∂h/∂z)` of the bilinear surface at `p`: rise per meter. On
+    /// a symmetric terrain, `gradient_at(-p) == -gradient_at(p)` exactly.
     pub fn gradient_at(&self, p: Vec2) -> Vec2 {
+        if self.flip(p) {
+            return -self.gradient_at_unflipped(-p);
+        }
+        self.gradient_at_unflipped(p)
+    }
+
+    fn gradient_at_unflipped(&self, p: Vec2) -> Vec2 {
         let (x, z, t) = self.locate(p);
         let h00 = self.sample(x, z);
         let h10 = self.sample(x + 1, z);
@@ -288,24 +344,26 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 mod tests {
     use super::*;
 
-    /// A small terrain whose samples are `x + 10 z`, a plane.
+    /// A small terrain whose sample `(x, z)` is `x + 10 z`, a plane. It
+    /// spans `-4..=4` m.
     fn ramp() -> Terrain {
-        Terrain::from_fn(4, 2.0, |p| p.x / 2.0 + 10.0 * p.y / 2.0)
+        Terrain::from_fn(4, 2.0, |p| (p.x + 4.0) / 2.0 + 10.0 * (p.y + 4.0) / 2.0)
     }
 
     #[test]
     fn bilinear_at_grid_points_and_midpoints() {
-        let t = Terrain::from_fn(2, 1.0, |p| (p.x * 3.0 + p.y * 7.0) * (p.x + 1.0));
+        let t = Terrain::from_fn(2, 1.0, |p| (p.x * 3.0 + p.y * 7.0) * (p.x + 2.0));
         for z in 0..=2 {
             for x in 0..=2 {
-                let p = Vec2::new(x as f32, z as f32);
+                let p = t.sample_pos(x, z);
+                assert_eq!(p, Vec2::new(x as f32 - 1.0, z as f32 - 1.0));
                 assert_eq!(t.height_at(p), t.sample(x, z));
             }
         }
-        let mid = Vec2::new(0.5, 0.5);
+        let mid = Vec2::new(-0.5, -0.5);
         let expected = (t.sample(0, 0) + t.sample(1, 0) + t.sample(0, 1) + t.sample(1, 1)) / 4.0;
         assert!((t.height_at(mid) - expected).abs() < 1e-5);
-        let edge_mid = Vec2::new(1.5, 0.0);
+        let edge_mid = Vec2::new(0.5, -1.0);
         assert!((t.height_at(edge_mid) - (t.sample(1, 0) + t.sample(2, 0)) / 2.0).abs() < 1e-5);
     }
 
@@ -321,9 +379,9 @@ mod tests {
         let t = ramp();
         // Height rises 1 per cell in x and 10 per cell in z; cells are 2 m.
         for p in [
-            Vec2::new(1.0, 1.0),
-            Vec2::new(3.3, 6.1),
-            Vec2::new(8.0, 8.0),
+            Vec2::new(-3.0, -3.0),
+            Vec2::new(-0.7, 2.1),
+            Vec2::new(4.0, 4.0),
         ] {
             let g = t.gradient_at(p);
             assert!((g.x - 0.5).abs() < 1e-5, "{g}");
@@ -341,11 +399,12 @@ mod tests {
     #[test]
     fn bounds_and_contains() {
         let t = ramp();
-        assert_eq!(t.bounds(), (Vec2::ZERO, Vec2::splat(8.0)));
-        assert!(t.contains(Vec2::new(0.0, 8.0)));
-        assert!(!t.contains(Vec2::new(-0.1, 4.0)));
-        assert!(!t.contains(Vec2::new(4.0, 8.1)));
-        assert_eq!(t.clamp(Vec2::new(-3.0, 9.0), 0.5), Vec2::new(0.5, 7.5));
+        assert_eq!(t.bounds(), (Vec2::splat(-4.0), Vec2::splat(4.0)));
+        assert!(t.contains(Vec2::new(-4.0, 4.0)));
+        assert!(!t.contains(Vec2::new(-4.1, 0.0)));
+        assert!(!t.contains(Vec2::new(0.0, 4.1)));
+        assert_eq!(t.clamp(Vec2::new(-7.0, 5.0), 0.5), Vec2::new(-3.5, 3.5));
+        assert_eq!(t.clamp(Vec2::new(7.0, -5.0), 0.5), Vec2::new(3.5, -3.5));
     }
 
     #[test]
@@ -362,9 +421,13 @@ mod tests {
     fn generated_heights_span_the_target_range() {
         let params = TerrainParams::default();
         let t = Terrain::generate_rolling_hills(1, &params);
-        assert_eq!(t.heights.len(), 257 * 257);
-        let lo = t.heights.iter().copied().fold(f32::INFINITY, f32::min);
-        let hi = t.heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert_eq!(t.heights().len(), 257 * 257);
+        let lo = t.heights().iter().copied().fold(f32::INFINITY, f32::min);
+        let hi = t
+            .heights()
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max);
         assert!(lo.abs() < 1e-4, "{lo}");
         assert!((hi - params.max_height).abs() < 1e-3, "{hi}");
     }
@@ -383,9 +446,9 @@ mod tests {
             &mut (0..100)
                 .map(|i| spawn + Vec2::from_angle(i as f32 * 0.7) * r * (i as f32 / 100.0)),
         );
-        let all = mean_slope(
-            &mut (0..2500).map(|i| Vec2::new((i % 50) as f32, (i / 50) as f32) * t.extent() / 50.0),
-        );
+        let all = mean_slope(&mut (0..2500).map(|i| {
+            Vec2::new((i % 50) as f32, (i / 50) as f32) * t.extent() / 50.0 - t.half_extent()
+        }));
         assert!(near < all, "spawn slope {near} vs map {all}");
     }
 
@@ -393,7 +456,7 @@ mod tests {
     fn rotational_symmetry() {
         let params = TerrainParams::default();
         let t = Terrain::generate_rolling_hills(42, &params);
-        let c = t.center();
+        assert!(t.is_symmetric());
         let side = t.side();
         for z in 0..side {
             for x in 0..side {
@@ -404,14 +467,27 @@ mod tests {
             let p = Vec2::new(
                 (i as f32 * 37.913) % t.extent(),
                 (i as f32 * 91.337) % t.extent(),
-            );
-            let q = rotate_half_turn(p, c);
-            assert!((t.height_at(p) - t.height_at(q)).abs() < 1e-4, "{p} vs {q}");
+            ) - Vec2::splat(t.half_extent());
+            let q = rotate_half_turn(p);
+            // Exact, not approximate: lookups evaluate p and -p identically.
+            assert_eq!(t.height_at(p), t.height_at(q), "{p} vs {q}");
+            assert_eq!(t.gradient_at(p), -t.gradient_at(q), "{p} vs {q}");
         }
         assert_eq!(
             params.spawn_center(Team::B),
-            rotate_half_turn(params.spawn_center(Team::A), c)
+            rotate_half_turn(params.spawn_center(Team::A))
         );
+        assert_eq!(params.spawn_center(Team::A), Vec2::new(-92.0, 0.0));
+    }
+
+    #[test]
+    fn asymmetric_terrain_is_not_flipped() {
+        let t = ramp();
+        assert!(!t.is_symmetric());
+        assert!(Terrain::flat(4, 1.0, 2.0).is_symmetric());
+        // Lookups on the negative side use the real samples.
+        assert_eq!(t.height_at(Vec2::new(-4.0, -4.0)), 0.0);
+        assert_eq!(t.height_at(Vec2::new(4.0, 4.0)), 44.0);
     }
 
     #[test]

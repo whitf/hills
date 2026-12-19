@@ -60,6 +60,12 @@ client ──► server ──► sim
   Projectiles carry a 3D position.
 - Terrain is a regular heightmap grid (start: 1 m cells, ~256×256 m map) with
   bilinear `height_at` and `gradient_at`.
+- **The world origin is the map center**: the map spans `-128..128` m on x
+  and z. The map's 180° rotation is then `p → -p`, which is exact in
+  floating point. Rules are written so that negating the inputs negates the
+  result bit for bit (symmetric terrain lookups, order-independent
+  separation sums), so a mirrored battle stays an exact mirror; a test
+  checks this.
 
 ### Movement and pathing
 

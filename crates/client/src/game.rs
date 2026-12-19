@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use glam::{Vec2, Vec3};
 use hills_proto::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
 use hills_server::LocalConnection;
-use hills_sim::{Command, Event, PlayerId, ProjectileId, SimConfig, Team, Terrain, UnitId, rules};
+use hills_sim::{Command, Event, Map, PlayerId, ProjectileId, SimConfig, Team, UnitId, rules};
 
 use crate::camera::{CameraParams, Projector, RtsCamera};
 use crate::net::{ClockParams, SnapshotBuffer, View, ViewUnit};
@@ -91,7 +91,7 @@ fn age(now: Instant, born: Instant, life: Duration) -> f32 {
 }
 
 pub struct Game {
-    pub terrain: Terrain,
+    pub map: Map,
     /// One connection per local seat. Snapshots from seat 0 drive the view
     /// (all seats see the same world); commands go out on the active seat.
     pub conns: Vec<LocalConnection>,
@@ -148,9 +148,8 @@ impl Game {
             }
         }
         let Some(Some(ServerMsg::Welcome {
-            terrain_seed,
-            terrain_params,
-            terrain_hash,
+            map_seed,
+            map_hash,
             config,
             ..
         })) = welcomes.first().cloned()
@@ -160,17 +159,17 @@ impl Game {
         if welcomes.iter().any(Option::is_none) {
             bail!("not every seat was welcomed");
         }
-        let terrain = Terrain::generate_rolling_hills(terrain_seed, &terrain_params);
-        if terrain.content_hash() != terrain_hash {
+        let map = Map::generate(map_seed, &config.terrain, &config.map);
+        if map.content_hash() != map_hash {
             bail!(
-                "terrain mismatch: server hash {terrain_hash:016x}, ours {:016x}",
-                terrain.content_hash()
+                "map mismatch: server hash {map_hash:016x}, ours {:016x}",
+                map.content_hash()
             );
         }
-        let start = terrain_params.spawn_center(Team::A) + Vec2::new(25.0, 0.0);
-        let camera = RtsCamera::new(CameraParams::default(), start, 80.0, &terrain);
+        let start = config.terrain.spawn_center(Team::A) + Vec2::new(25.0, 0.0);
+        let camera = RtsCamera::new(CameraParams::default(), start, 80.0, map.terrain());
         let mut game = Self {
-            terrain,
+            map,
             conns,
             active: 0,
             buffer: SnapshotBuffer::new(ClockParams::default()),
@@ -292,7 +291,7 @@ impl Game {
     pub fn enemy_at(&self, proj: &Projector, cursor: Vec2) -> Option<UnitId> {
         picking::pick_unit(
             proj,
-            &self.terrain,
+            self.map.terrain(),
             cursor,
             self.enemy_units(),
             &self.picking,
@@ -304,14 +303,17 @@ impl Game {
     /// or the target isn't in view.
     pub fn selection_bonus(&self, target: UnitId) -> Option<f32> {
         let target = self.view.units.iter().find(|u| u.id == target)?;
-        let th = self.terrain.height_at(target.pos);
+        let th = self.map.terrain().height_at(target.pos);
         let bonuses: Vec<f32> = self
             .view
             .units
             .iter()
             .filter(|u| self.selection.contains(u.id))
             .map(|u| {
-                rules::elevation_bonus(self.terrain.height_at(u.pos) - th, &self.config.combat)
+                rules::elevation_bonus(
+                    self.map.terrain().height_at(u.pos) - th,
+                    &self.config.combat,
+                )
             })
             .collect();
         (!bonuses.is_empty()).then(|| bonuses.iter().sum::<f32>() / bonuses.len() as f32)
@@ -333,7 +335,7 @@ impl Game {
         if dir == Vec2::ZERO {
             return None;
         }
-        let grade = self.terrain.gradient_at(at).dot(dir);
+        let grade = self.map.terrain().gradient_at(at).dot(dir);
         Some(rules::slope_speed_multiplier(grade, &self.config.slope))
     }
 
@@ -348,7 +350,13 @@ impl Game {
     }
 
     pub fn click_select(&mut self, proj: &Projector, cursor: Vec2, add: bool) {
-        let hit = picking::pick_unit(proj, &self.terrain, cursor, self.own_units(), &self.picking);
+        let hit = picking::pick_unit(
+            proj,
+            self.map.terrain(),
+            cursor,
+            self.own_units(),
+            &self.picking,
+        );
         self.selection.click(hit, add);
     }
 
@@ -356,7 +364,7 @@ impl Game {
         let hits: Vec<UnitId> = self
             .own_units()
             .filter(|&(_, pos)| {
-                let center = picking::unit_center(&self.terrain, pos, &self.picking);
+                let center = picking::unit_center(self.map.terrain(), pos, &self.picking);
                 proj.world_to_screen(center)
                     .is_some_and(|p| rect.contains(p))
             })
@@ -373,7 +381,7 @@ impl Game {
     /// The ground point under the cursor.
     pub fn ground_at(&self, proj: &Projector, cursor: Vec2) -> Option<Vec3> {
         let (origin, dir) = proj.ray(cursor);
-        picking::pick_ground(&self.terrain, origin, dir, &self.picking)
+        picking::pick_ground(self.map.terrain(), origin, dir, &self.picking)
     }
 
     /// Sends a command for the selected units. Returns `false` if nothing is
@@ -435,7 +443,7 @@ impl Game {
     /// Every local seat orders all its units to attack-move to the map
     /// center: a quick battle for testing, screenshots and `--battle`.
     pub fn order_battle(&self) -> Result<()> {
-        let center = self.terrain.center();
+        let center = self.map.terrain().center();
         for (seat, conn) in self.conns.iter().enumerate() {
             let player = conn.player();
             let units = self
@@ -477,14 +485,15 @@ impl Game {
                 color = color.map(|c| c + (1.0 - c) * k);
             }
             units.push(UnitInstance::new(
-                self.terrain.surface_point(u.pos),
+                self.map.terrain().surface_point(u.pos),
                 u.facing,
                 color,
             ));
         }
         for d in &self.dying {
             let a = age(now, d.born, DEATH_FADE).clamp(0.0, 1.0);
-            let ground = self.terrain.surface_point(d.unit.pos) - Vec3::Y * (DEATH_SINK_M * a);
+            let ground =
+                self.map.terrain().surface_point(d.unit.pos) - Vec3::Y * (DEATH_SINK_M * a);
             let color = team_color(d.unit.owner).map(|c| c * (1.0 - 0.7 * a));
             units.push(UnitInstance::new(ground, d.unit.facing, color));
         }
@@ -492,7 +501,14 @@ impl Game {
         let mut overlay = Vec::new();
         for u in &self.view.units {
             if self.selection.contains(u.id) {
-                overlay::ring(&mut overlay, &self.terrain, u.pos, 0.9, 0.16, RING_COLOR);
+                overlay::ring(
+                    &mut overlay,
+                    self.map.terrain(),
+                    u.pos,
+                    0.9,
+                    0.16,
+                    RING_COLOR,
+                );
             }
         }
         for m in &self.markers {
@@ -507,7 +523,7 @@ impl Game {
             };
             overlay::ring(
                 &mut overlay,
-                &self.terrain,
+                self.map.terrain(),
                 pos,
                 radius,
                 0.2,
@@ -543,7 +559,7 @@ impl Game {
             if u.hp >= max_hp {
                 continue;
             }
-            let center = self.terrain.surface_point(u.pos) + Vec3::Y * BAR_HEIGHT;
+            let center = self.map.terrain().surface_point(u.pos) + Vec3::Y * BAR_HEIGHT;
             let left = center - Vec3::X * (BAR_WIDTH * 0.5);
             let frac = (u.hp / max_hp).clamp(0.0, 1.0);
             overlay::strip(

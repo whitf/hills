@@ -13,12 +13,10 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 pub use hills_sim::Command;
-use hills_sim::{
-    Event, OrderKind, Outcome, PlayerId, ProjectileId, Sim, SimConfig, Team, TerrainParams, UnitId,
-};
+use hills_sim::{Event, OrderKind, Outcome, PlayerId, ProjectileId, Sim, SimConfig, Team, UnitId};
 
 /// Bumped whenever a message layout changes; client and server must match.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Client → server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -40,17 +38,17 @@ pub enum ClientMsg {
 /// Server → client.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ServerMsg {
-    /// Reply to [`ClientMsg::Hello`]. The client regenerates the terrain from
-    /// `terrain_seed` and `terrain_params` and must get `terrain_hash`
-    /// ([`hills_sim::Terrain::content_hash`]); in M1 a mismatch is fatal.
+    /// Reply to [`ClientMsg::Hello`]. The client regenerates the map with
+    /// [`hills_sim::Map::generate`] from `map_seed` and the terrain and map
+    /// sections of `config`, and must get `map_hash`
+    /// ([`hills_sim::Map::content_hash`]); a mismatch is fatal.
     Welcome {
         player: PlayerId,
         team: Team,
-        terrain_seed: u64,
-        terrain_params: TerrainParams,
-        terrain_hash: u64,
-        /// The match's tuning, for client-side readouts (damage multiplier
-        /// on hover, the tuning panel).
+        map_seed: u64,
+        map_hash: u64,
+        /// The match's tuning: the map's inputs, and client-side readouts
+        /// (damage multiplier on hover, the tuning panel).
         config: Box<SimConfig>,
     },
     Snapshot(Snapshot),

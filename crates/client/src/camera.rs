@@ -169,12 +169,7 @@ mod tests {
 
     fn setup() -> (Terrain, RtsCamera) {
         let terrain = Terrain::flat(64, 1.0, 2.0);
-        let cam = RtsCamera::new(
-            CameraParams::default(),
-            Vec2::new(32.0, 32.0),
-            40.0,
-            &terrain,
-        );
+        let cam = RtsCamera::new(CameraParams::default(), Vec2::new(0.0, 0.0), 40.0, &terrain);
         (terrain, cam)
     }
 
@@ -183,9 +178,9 @@ mod tests {
         let (_, cam) = setup();
         let proj = Projector::new(&cam, Vec2::new(1920.0, 1080.0));
         for p in [
-            Vec3::new(32.0, 2.0, 32.0),
-            Vec3::new(10.0, 0.0, 50.0),
-            Vec3::new(40.0, 15.0, 20.0),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::new(-22.0, 0.0, 18.0),
+            Vec3::new(8.0, 15.0, -12.0),
         ] {
             let ndc = proj.world_to_ndc(p).unwrap();
             assert!((0.0..=1.0).contains(&ndc.z));
@@ -208,22 +203,22 @@ mod tests {
 
     #[test]
     fn pan_is_clamped_and_height_is_smoothed() {
-        let terrain = Terrain::from_fn(64, 1.0, |p| if p.x > 40.0 { 10.0 } else { 0.0 });
+        let terrain = Terrain::from_fn(64, 1.0, |p| if p.x > 8.0 { 10.0 } else { 0.0 });
         let mut cam = RtsCamera::new(
             CameraParams::default(),
-            Vec2::new(30.0, 32.0),
+            Vec2::new(-2.0, 0.0),
             40.0,
             &terrain,
         );
         assert_eq!(cam.focus_height, 0.0);
-        cam.focus = Vec2::new(50.0, 32.0);
+        cam.focus = Vec2::new(18.0, 0.0);
         cam.update(1.0 / 60.0, Vec2::ZERO, &terrain);
         // Moves toward 10 m, but not all at once.
         assert!(cam.focus_height > 0.0 && cam.focus_height < 2.0);
         for _ in 0..600 {
             cam.update(1.0 / 60.0, Vec2::new(1.0, 1.0), &terrain);
         }
-        assert_eq!(cam.focus, Vec2::new(64.0, 0.0));
+        assert_eq!(cam.focus, Vec2::new(32.0, -32.0));
         cam.zoom(100.0);
         assert_eq!(cam.distance, cam.params.min_distance);
     }

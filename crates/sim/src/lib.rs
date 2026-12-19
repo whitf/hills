@@ -16,6 +16,8 @@
 
 pub mod command;
 pub mod ids;
+pub mod map;
+pub mod path;
 pub mod projectile;
 pub mod rules;
 pub mod sim;
@@ -26,6 +28,7 @@ pub mod unit;
 pub use command::Command;
 pub use glam::{Vec2, Vec3};
 pub use ids::{PlayerId, Team, UnitId};
+pub use map::{Feature, FeatureKind, Ground, Map, MapParams, Shape};
 pub use projectile::{Event, Outcome, Projectile, ProjectileId};
 pub use sim::Sim;
 pub use stats::{CombatTuning, MovementTuning, SimConfig, SlopeTuning, SpawnParams, UnitStats};

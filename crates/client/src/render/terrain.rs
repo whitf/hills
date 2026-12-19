@@ -1,7 +1,7 @@
 //! The heightmap mesh.
 
 use bytemuck::{Pod, Zeroable};
-use hills_sim::{Terrain, Vec2};
+use hills_sim::Terrain;
 use wgpu::util::DeviceExt;
 
 use super::{PipelineDesc, create_pipeline, shader};
@@ -28,7 +28,7 @@ fn mesh(terrain: &Terrain) -> (Vec<Vertex>, Vec<u32>) {
     let mut vertices = Vec::with_capacity(side * side);
     for z in 0..side {
         for x in 0..side {
-            let p = Vec2::new(x as f32, z as f32) * terrain.cell_size;
+            let p = terrain.sample_pos(x, z);
             vertices.push(Vertex {
                 pos: terrain.surface_point(p).to_array(),
                 normal: terrain.normal_at(p).to_array(),

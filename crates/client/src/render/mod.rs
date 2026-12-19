@@ -267,7 +267,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let height_max = terrain.heights.iter().copied().fold(0.0, f32::max);
+        let height_max = terrain.heights().iter().copied().fold(0.0, f32::max);
         Self {
             format,
             globals,

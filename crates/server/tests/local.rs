@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use hills_proto::{ClientMsg, PROTOCOL_VERSION, ServerMsg, Snapshot};
 use hills_server::{LocalTransport, Server, ServerConfig, spawn_embedded};
-use hills_sim::{Command, Event, PlayerId, Team, Terrain, Vec2};
+use hills_sim::{Command, Event, Map, PlayerId, Team, Vec2};
 
 fn hello(conn: &hills_server::LocalConnection) {
     conn.send(ClientMsg::Hello {
@@ -48,17 +48,16 @@ fn hello_move_and_arrive() {
     let ServerMsg::Welcome {
         player,
         team,
-        terrain_seed,
-        terrain_params,
-        terrain_hash,
-        ..
+        map_seed,
+        map_hash,
+        config,
     } = &msgs[0]
     else {
         panic!("expected Welcome first, got {:?}", msgs[0]);
     };
     assert_eq!((*player, *team), (PlayerId(0), Team::A));
-    let regenerated = Terrain::generate_rolling_hills(*terrain_seed, terrain_params);
-    assert_eq!(regenerated.content_hash(), *terrain_hash);
+    let regenerated = Map::generate(*map_seed, &config.terrain, &config.map);
+    assert_eq!(regenerated.content_hash(), *map_hash);
     let snap = last_snapshot(&msgs);
     assert_eq!(snap.tick, 2);
     // The other seat never said hello, so it gets nothing.
@@ -76,7 +75,9 @@ fn hello_move_and_arrive() {
         .filter(|u| u.owner == PlayerId(1))
         .map(|u| (u.id, u.pos))
         .collect();
-    let target = Vec2::new(128.0, 90.0);
+    // Inside the feature-free area around team A's spawn, so nothing on the
+    // map is in the way.
+    let target = Vec2::new(-66.0, -12.0);
     me.send(ClientMsg::Command(Command::Move {
         units: mine.clone(),
         target,
@@ -89,7 +90,7 @@ fn hello_move_and_arrive() {
     }))
     .unwrap();
 
-    // ~100 m at 6 m/s is ~17 s, i.e. ~340 ticks.
+    // ~30 m at 6 m/s is ~5 s, i.e. ~100 ticks; leave room for slopes.
     for _ in 0..500 {
         server.tick();
     }

@@ -7,9 +7,11 @@ use rand_chacha::ChaCha8Rng;
 use crate::TICK_DT;
 use crate::command::Command;
 use crate::ids::{PlayerId, Team, UnitId};
+use crate::map::{Ground, Map};
+use crate::path::{NavGrid, Pathfinder};
 use crate::projectile::{Event, Outcome, Projectile, ProjectileId};
 use crate::rules::{elevation_damage, slope_speed_multiplier};
-use crate::stats::{SimConfig, SlopeTuning};
+use crate::stats::SimConfig;
 use crate::terrain::{Terrain, rotate_half_turn};
 use crate::unit::{Order, Unit, facing_of, wrap_angle};
 
@@ -23,7 +25,11 @@ pub struct Sim {
     tick: u32,
     seed: u64,
     config: SimConfig,
-    terrain: Terrain,
+    map: Map,
+    /// Where units can stand, for pathing. Rebuilt if the unit radius or
+    /// shallow-water speed is retuned.
+    nav: NavGrid,
+    pathfinder: Pathfinder,
     units: Vec<Unit>,
     projectiles: Vec<Projectile>,
     next_projectile: u32,
@@ -54,22 +60,37 @@ impl Sim {
         Self::new(seed, SimConfig::default())
     }
 
-    /// A deathmatch with the given tuning.
+    /// A deathmatch with the given tuning, on the map generated from the
+    /// seed.
     pub fn new(seed: u64, config: SimConfig) -> Self {
-        let terrain = Terrain::generate_rolling_hills(seed, &config.terrain);
-        let mut sim = Self::from_units(seed, config, terrain, Vec::new());
+        let map = Map::generate(seed, &config.terrain, &config.map);
+        Self::deathmatch_on(seed, config, map)
+    }
+
+    /// A deathmatch on the given map, which should be symmetric with the
+    /// spawns clear, for tests and tools.
+    pub fn deathmatch_on(seed: u64, config: SimConfig, map: Map) -> Self {
+        let mut sim = Self::from_map(seed, config, map, Vec::new());
         sim.spawn_armies(crate::UNITS_PER_SIDE);
         sim
     }
 
-    /// A sim with the given terrain and units, for tests and tools. Unit ids
-    /// must be unique.
+    /// A sim on bare terrain (no features or water) with the given units,
+    /// for tests and tools. Unit ids must be unique.
     pub fn from_units(seed: u64, config: SimConfig, terrain: Terrain, units: Vec<Unit>) -> Self {
+        Self::from_map(seed, config, Map::bare(terrain), units)
+    }
+
+    /// A sim on the given map with the given units, for tests and tools.
+    /// Unit ids must be unique.
+    pub fn from_map(seed: u64, config: SimConfig, map: Map, units: Vec<Unit>) -> Self {
         Self {
             tick: 0,
             seed,
+            nav: NavGrid::build(&map, &config),
+            pathfinder: Pathfinder::default(),
             config,
-            terrain,
+            map,
             units,
             projectiles: Vec::new(),
             next_projectile: 0,
@@ -96,7 +117,6 @@ impl Sim {
     /// jittered grid facing east; team B's are their 180° rotation.
     fn spawn_armies(&mut self, per_side: usize) {
         let spawn = &self.config.spawn;
-        let center = self.terrain.center();
         let origin = self.config.terrain.spawn_center(Team::A);
         let cols = spawn.columns.max(1) as usize;
         let rows = per_side.div_ceil(cols);
@@ -125,7 +145,7 @@ impl Sim {
             for &pos in &layout {
                 let pos = match team {
                     Team::A => pos,
-                    Team::B => rotate_half_turn(pos, center),
+                    Team::B => rotate_half_turn(pos),
                 };
                 let id = UnitId::new(self.units.len() as u32, self.round);
                 let unit = Unit::new(id, team.player(), pos, facing, &self.config.unit);
@@ -148,7 +168,16 @@ impl Sim {
     }
 
     pub fn terrain(&self) -> &Terrain {
-        &self.terrain
+        self.map.terrain()
+    }
+
+    pub fn map(&self) -> &Map {
+        &self.map
+    }
+
+    /// How units' paths have been found so far (a diagnostic).
+    pub fn path_stats(&self) -> crate::path::PathStats {
+        self.pathfinder.stats()
     }
 
     /// Living units. Dead units are removed.
@@ -174,11 +203,12 @@ impl Sim {
     }
 
     /// Replaces the tuning between ticks (the live tuning UI). The terrain
-    /// section is ignored: terrain can't change mid-match. Invalid values
-    /// are rejected and nothing changes.
+    /// and map sections are ignored: the map can't change mid-match.
+    /// Invalid values are rejected and nothing changes.
     pub fn set_config(&mut self, mut config: SimConfig) -> Result<(), String> {
         config.validate()?;
         config.terrain = self.config.terrain.clone();
+        config.map = self.config.map.clone();
         for u in &mut self.units {
             u.hp = u.hp.min(config.unit.max_hp);
         }
@@ -230,7 +260,7 @@ impl Sim {
         idx.iter()
             .map(|&i| {
                 let offset = (self.units[i].pos - centroid) * scale;
-                self.terrain.clamp(target + offset, margin)
+                self.map.terrain().clamp(target + offset, margin)
             })
             .collect()
     }
@@ -254,11 +284,11 @@ impl Sim {
                 let goals = self.group_goals(&idx, *target);
                 let attack = matches!(command, Command::AttackMove { .. });
                 for (i, goal) in idx.into_iter().zip(goals) {
-                    self.units[i].order = if attack {
+                    self.units[i].set_order(if attack {
                         Order::AttackMove(goal)
                     } else {
                         Order::MoveTo(goal)
-                    };
+                    });
                 }
             }
             Command::Attack { units, target } => {
@@ -270,17 +300,17 @@ impl Sim {
                     }
                 }
                 for i in self.owned_indices(player, units) {
-                    self.units[i].order = Order::Attack(*target);
+                    self.units[i].set_order(Order::Attack(*target));
                 }
             }
             Command::Stop { units } => {
                 for i in self.owned_indices(player, units) {
-                    self.units[i].order = Order::Idle;
+                    self.units[i].set_order(Order::Idle);
                 }
             }
             Command::Hold { units } => {
                 for i in self.owned_indices(player, units) {
-                    self.units[i].order = Order::Hold;
+                    self.units[i].set_order(Order::Hold);
                 }
             }
         }
@@ -317,8 +347,9 @@ impl Sim {
             }
         }
 
-        // 2. Intents.
-        let intents: Vec<Intent> = (0..self.units.len()).map(|i| self.intent(i)).collect();
+        // 2. Intents, and paths for those who walk.
+        let mut intents: Vec<Intent> = (0..self.units.len()).map(|i| self.intent(i)).collect();
+        self.plan_paths(&mut intents);
 
         // 3. Walk or face the target.
         let mv = &self.config.movement;
@@ -333,57 +364,71 @@ impl Sim {
                         self.units[i].facing = facing_of(to);
                     }
                 }
-                Intent::Walk(target) => {
+                Intent::Walk(_) => {
                     let u = &mut self.units[i];
-                    let arrives = matches!(u.order, Order::MoveTo(_) | Order::AttackMove(_));
+                    // Waypoints before the last are passed within a radius.
+                    while u.path.len() > 1 && u.path[0].distance(u.pos) <= mv.waypoint_radius {
+                        u.path.remove(0);
+                    }
+                    let Some(&target) = u.path.first() else {
+                        continue;
+                    };
+                    let last = u.path.len() == 1;
+                    let arrives =
+                        last && matches!(u.order, Order::MoveTo(_) | Order::AttackMove(_));
                     let to = target - u.pos;
                     let dist = to.length();
                     if dist <= mv.arrive_radius {
                         if arrives {
-                            u.order = Order::Idle;
+                            u.set_order(Order::Idle);
+                        } else if last {
+                            // A chase that reached the end of its path
+                            // plans again from here.
+                            u.path.clear();
+                            u.path_goal = None;
                         }
                         continue;
                     }
                     let dir = to / dist;
-                    let step = slope_step(
-                        &self.terrain,
-                        &self.config.slope,
-                        u.pos,
-                        dir,
-                        flat_step,
-                        dist,
-                    );
+                    let step = walk_step(&self.map, &self.config, u.pos, dir, flat_step, dist);
                     u.pos += dir * step;
                     u.facing = facing_of(dir);
                     if !arrives {
+                        walked[i] = Some((target, dist, step, false));
                         continue;
                     }
                     if dist - step <= mv.arrive_radius {
-                        u.order = Order::Idle;
+                        u.set_order(Order::Idle);
                     } else {
-                        walked[i] = Some((target, dist, step));
+                        walked[i] = Some((target, dist, step, true));
                     }
                 }
             }
         }
 
-        // 4. Push overlapping units apart, then keep everyone on the map. A
-        //    unit near its goal that the crowd stopped from making progress
-        //    has arrived as well as it can.
+        // 4. Push overlapping units apart, then out of obstacles, then keep
+        //    everyone on the map. A unit near its goal that the crowd
+        //    stopped from making progress has arrived as well as it can.
         self.separate();
-        let margin = self.config.unit.radius;
+        let radius = self.config.unit.radius;
         for u in &mut self.units {
-            u.pos = self.terrain.clamp(u.pos, margin);
+            u.pos = self.map.resolve_circle(u.pos, radius);
+            u.pos = self.map.terrain().clamp(u.pos, radius);
         }
         let mv = &self.config.movement;
         for (u, walked) in self.units.iter_mut().zip(&walked) {
-            let Some((target, before, step)) = *walked else {
+            let Some((target, before, step, arrives)) = *walked else {
                 continue;
             };
             let after = target.distance(u.pos);
-            if after < mv.crowd_arrive_radius && before - after < mv.stall_fraction * step {
-                u.order = Order::Idle;
+            let stalled = before - after < mv.stall_fraction * step;
+            if arrives && after < mv.crowd_arrive_radius && stalled {
+                u.set_order(Order::Idle);
+                continue;
             }
+            // Stuck against something the path didn't expect (a crowd, a
+            // corner): count it, and plan again after a while.
+            u.stalled = if stalled { u.stalled + 1 } else { 0 };
         }
 
         // 5. Fire.
@@ -433,22 +478,76 @@ impl Sim {
             Order::Attack(target) => match self.index_of(target) {
                 Some(t) => {
                     let range = self.config.unit.attack_range;
-                    if self.units[t].pos.distance_squared(pos) <= range * range {
+                    let to = self.units[t].pos;
+                    if to.distance_squared(pos) <= range * range && !self.map.shot_blocked(pos, to)
+                    {
                         Intent::Engage(t)
                     } else {
                         Intent::Walk(self.units[t].pos)
                     }
                 }
                 None => {
-                    self.units[i].order = Order::Idle;
+                    self.units[i].set_order(Order::Idle);
                     self.intent(i)
                 }
             },
         }
     }
 
-    /// The nearest enemy of unit `i` within attack range (2D), if any. Ties
-    /// go to the lowest index.
+    /// Makes sure every walking unit has a path to its goal (step 2 of
+    /// [`Sim::step`]). A unit plans again when its goal changed (for a
+    /// chase: moved more than `repath_distance`), its path ran out, or it
+    /// has been stuck for `stuck_ticks`. Each player plans at most
+    /// `path_budget` paths per tick, in unit order; a unit over budget
+    /// keeps its old path, or stands still for a tick if it has none.
+    fn plan_paths(&mut self, intents: &mut [Intent]) {
+        if !self.nav.matches(&self.config) {
+            self.nav = NavGrid::build(&self.map, &self.config);
+        }
+        self.pathfinder.begin_tick();
+        let mv = &self.config.movement;
+        let mut budget = [mv.path_budget; 2];
+        for (i, intent) in intents.iter_mut().enumerate() {
+            let Intent::Walk(goal) = *intent else {
+                continue;
+            };
+            let u = &self.units[i];
+            let chase = matches!(u.order, Order::Attack(_));
+            let fresh = match u.path_goal {
+                Some(g) if chase => g.distance(goal) <= mv.repath_distance,
+                Some(g) => g == goal,
+                None => false,
+            };
+            if fresh && !u.path.is_empty() && u.stalled < mv.stuck_ticks {
+                continue;
+            }
+            let b = &mut budget[(u.owner.0 as usize).min(1)];
+            if *b == 0 {
+                if u.path.is_empty() {
+                    *intent = Intent::Stay;
+                }
+                continue;
+            }
+            *b -= 1;
+            let path = self
+                .pathfinder
+                .find(&self.map, &self.nav, &self.config, u.pos, goal);
+            let u = &mut self.units[i];
+            u.path = path;
+            u.path_goal = Some(goal);
+            u.stalled = 0;
+            if u.path.is_empty() {
+                // Already there (or nowhere to go).
+                if matches!(u.order, Order::MoveTo(_) | Order::AttackMove(_)) {
+                    u.set_order(Order::Idle);
+                }
+                *intent = Intent::Stay;
+            }
+        }
+    }
+
+    /// The nearest enemy of unit `i` within attack range (2D) with a clear
+    /// line of fire, if any. Ties go to the lowest index.
     fn nearest_enemy_in_range(&self, i: usize) -> Option<usize> {
         let me = &self.units[i];
         let range_sq = self.config.unit.attack_range.powi(2);
@@ -458,7 +557,10 @@ impl Sim {
                 continue;
             }
             let d = other.pos.distance_squared(me.pos);
-            if d <= range_sq && best.is_none_or(|(_, b)| d < b) {
+            if d <= range_sq
+                && best.is_none_or(|(_, b)| d < b)
+                && !self.map.shot_blocked(me.pos, other.pos)
+            {
                 best = Some((j, d));
             }
         }
@@ -469,9 +571,10 @@ impl Sim {
     fn fire(&mut self, i: usize, t: usize) {
         let combat = &self.config.combat;
         let (shooter, target) = (&self.units[i], &self.units[t]);
-        let from = self.terrain.surface_point(shooter.pos) + Vec3::Y * combat.muzzle_height;
-        let aim = self.terrain.surface_point(target.pos) + Vec3::Y * combat.aim_height;
-        let dh = self.terrain.height_at(shooter.pos) - self.terrain.height_at(target.pos);
+        let from = self.map.terrain().surface_point(shooter.pos) + Vec3::Y * combat.muzzle_height;
+        let aim = self.map.terrain().surface_point(target.pos) + Vec3::Y * combat.aim_height;
+        let dh =
+            self.map.terrain().height_at(shooter.pos) - self.map.terrain().height_at(target.pos);
         let id = ProjectileId(self.next_projectile);
         self.next_projectile += 1;
         self.projectiles.push(Projectile {
@@ -522,14 +625,19 @@ impl Sim {
 
     /// Pairwise separation: each overlapping pair is pushed apart along the
     /// line between them. Pushes within a pass are computed from the same
-    /// positions, so the result doesn't depend on unit order.
+    /// positions and summed in fixed point, so the result doesn't depend on
+    /// unit order at all, not even through float rounding. That keeps a
+    /// mirrored battle an exact mirror.
     fn separate(&mut self) {
+        /// Fixed-point steps per meter (about a micrometer each).
+        const FIXED: f32 = (1 << 20) as f32;
+        let quantize = |v: Vec2| [(v.x * FIXED).round() as i64, (v.y * FIXED).round() as i64];
         let mv = &self.config.movement;
         let min_dist = 2.0 * self.config.unit.radius;
         let n = self.units.len();
-        let mut push = vec![Vec2::ZERO; n];
+        let mut push = vec![[0i64; 2]; n];
         for _ in 0..mv.separation_iterations {
-            push.fill(Vec2::ZERO);
+            push.fill([0; 2]);
             for i in 0..n {
                 for j in i + 1..n {
                     let d = self.units[j].pos - self.units[i].pos;
@@ -545,31 +653,41 @@ impl Sim {
                         Vec2::from_angle((i * n + j) as f32 * 2.399_963)
                     };
                     let half = 0.5 * mv.separation_strength * (min_dist - dist);
-                    push[i] -= dir * half;
-                    push[j] += dir * half;
+                    let [qx, qz] = quantize(dir * half);
+                    push[i][0] -= qx;
+                    push[i][1] -= qz;
+                    push[j][0] += qx;
+                    push[j][1] += qz;
                 }
             }
             for (u, p) in self.units.iter_mut().zip(&push) {
-                u.pos += *p;
+                if p[0] != 0 || p[1] != 0 {
+                    u.pos += Vec2::new(p[0] as f32, p[1] as f32) / FIXED;
+                }
             }
         }
     }
 }
 
 /// How far a unit at `pos` walks this tick in direction `dir`: the flat
-/// step scaled by the slope multiplier, never past `dist`. The grade is
-/// sampled at the middle of the step.
-fn slope_step(
-    terrain: &Terrain,
-    slope: &SlopeTuning,
+/// step scaled by the slope multiplier (and the shallow-water multiplier in
+/// shallow water), never past `dist`. Both are sampled at the middle of the
+/// step.
+fn walk_step(
+    map: &Map,
+    config: &SimConfig,
     pos: Vec2,
     dir: Vec2,
     flat_step: f32,
     dist: f32,
 ) -> f32 {
     let mid = pos + dir * (0.5 * flat_step.min(dist));
-    let grade = terrain.gradient_at(mid).dot(dir);
-    (flat_step * slope_speed_multiplier(grade, slope)).min(dist)
+    let grade = map.terrain().gradient_at(mid).dot(dir);
+    let mut mult = slope_speed_multiplier(grade, &config.slope);
+    if map.ground_at(mid) == Ground::Shallow {
+        mult *= config.movement.shallow_speed_mult;
+    }
+    (flat_step * mult).min(dist)
 }
 
 #[cfg(test)]
@@ -577,8 +695,12 @@ mod tests {
     use super::*;
     use crate::stats::SpawnParams;
 
+    /// A deathmatch on bare rolling hills: no features or river, so these
+    /// steering tests aren't about obstacles.
     fn deathmatch() -> Sim {
-        Sim::new_deathmatch(1)
+        let config = SimConfig::default();
+        let map = Map::bare(Terrain::generate_rolling_hills(1, &config.terrain));
+        Sim::deathmatch_on(1, config, map)
     }
 
     fn team_ids(sim: &Sim, player: PlayerId) -> Vec<UnitId> {
@@ -599,15 +721,12 @@ mod tests {
     fn spawns_twenty_per_side_symmetrically() {
         let sim = deathmatch();
         assert_eq!(sim.units().len(), 2 * crate::UNITS_PER_SIDE);
-        let c = sim.terrain().center();
         let (a, b) = sim.units().split_at(crate::UNITS_PER_SIDE);
         for (ua, ub) in a.iter().zip(b) {
             assert_eq!(ua.owner, PlayerId(0));
             assert_eq!(ub.owner, PlayerId(1));
-            assert!(ub.pos.distance(rotate_half_turn(ua.pos, c)) < 1e-4);
-            assert!(
-                (sim.terrain().height_at(ua.pos) - sim.terrain().height_at(ub.pos)).abs() < 1e-3
-            );
+            assert_eq!(ub.pos, rotate_half_turn(ua.pos));
+            assert!(sim.terrain().height_at(ua.pos) == sim.terrain().height_at(ub.pos));
             // Facing the enemy.
             let to_enemy = sim.config().terrain.spawn_center(Team::B) - ua.pos;
             assert!(crate::unit::facing_dir(ua.facing).dot(to_enemy) > 0.0);
@@ -625,6 +744,9 @@ mod tests {
             jitter: 0.0,
             ..config.spawn
         };
+        // No noise: only the north–south ridge is left, which is level along
+        // the unit's path, so the walk is at full speed.
+        config.terrain.noise_amplitude = 0.0;
         let mut sim = Sim::new(5, config);
         let unit = sim.units()[0].clone();
         let target = unit.pos + Vec2::new(0.0, -30.0);
@@ -743,7 +865,11 @@ mod tests {
         assert!(new_centroid.distance(target) < 0.5, "{new_centroid}");
         for (b, a) in before.iter().zip(&after) {
             // Spawn grid is small enough not to be compressed.
-            assert!(((b - centroid) - (a - new_centroid)).length() < 0.5);
+            // Units share one path and fan out to their own goals near the
+            // end, so the last to arrive may settle a little off in the
+            // crowd.
+            let err = ((b - centroid) - (a - new_centroid)).length();
+            assert!(err < 1.0, "offset off by {err}");
         }
         assert!(sim.units().iter().all(|u| u.order == Order::Idle));
     }
@@ -755,19 +881,19 @@ mod tests {
         // first so their spread is ~ the map width, then regroup them.
         let ids = team_ids(&sim, PlayerId(0));
         let (left, right) = ids.split_at(10);
-        let e = sim.terrain().extent();
+        let h = sim.terrain().half_extent();
         sim.apply(
             PlayerId(0),
             &Command::Move {
                 units: left.to_vec(),
-                target: Vec2::new(30.0, 30.0),
+                target: Vec2::new(30.0 - h, 30.0 - h),
             },
         );
         sim.apply(
             PlayerId(0),
             &Command::Move {
                 units: right.to_vec(),
-                target: Vec2::new(30.0, e - 30.0),
+                target: Vec2::new(30.0 - h, h - 30.0),
             },
         );
         run(&mut sim, 800);
@@ -820,11 +946,11 @@ mod tests {
     #[test]
     fn units_never_leave_the_map() {
         let mut sim = deathmatch();
-        let e = sim.terrain().extent();
+        let h = sim.terrain().half_extent();
         let r = sim.config().unit.radius;
         for (p, target) in [
-            (PlayerId(0), Vec2::new(-50.0, -50.0)),
-            (PlayerId(1), Vec2::new(e + 50.0, e * 0.5)),
+            (PlayerId(0), Vec2::splat(-h - 50.0)),
+            (PlayerId(1), Vec2::new(h + 50.0, 0.0)),
         ] {
             let ids = team_ids(&sim, p);
             sim.apply(p, &Command::Move { units: ids, target });
@@ -833,8 +959,8 @@ mod tests {
             sim.step();
             for u in sim.units() {
                 assert!(
-                    u.pos.cmpge(Vec2::splat(r - 1e-4)).all()
-                        && u.pos.cmple(Vec2::splat(e - r + 1e-4)).all(),
+                    u.pos.cmpge(Vec2::splat(-h + r - 1e-4)).all()
+                        && u.pos.cmple(Vec2::splat(h - r + 1e-4)).all(),
                     "{}",
                     u.pos
                 );
@@ -854,7 +980,7 @@ mod tests {
                         PlayerId(0),
                         &Command::Move {
                             units: a.clone(),
-                            target: Vec2::new(120.0, 100.0),
+                            target: Vec2::new(-8.0, -28.0),
                         },
                     );
                 }
@@ -863,7 +989,7 @@ mod tests {
                         PlayerId(1),
                         &Command::Move {
                             units: b[..7].to_vec(),
-                            target: Vec2::new(125.0, 110.0),
+                            target: Vec2::new(-3.0, -18.0),
                         },
                     );
                 }
@@ -891,6 +1017,12 @@ mod tests {
         assert_ne!(Sim::new_deathmatch(99).units(), s3.units());
     }
 
+    /// A point on the 128 m test maps, given in corner coordinates
+    /// (`0..128`) for readability.
+    fn at(x: f32, z: f32) -> Vec2 {
+        Vec2::new(x, z) - Vec2::splat(64.0)
+    }
+
     /// One unit of team A on a 128 m map with `h` as the terrain, and one
     /// enemy far away in a corner so the match isn't over.
     fn lone_unit(h: impl Fn(Vec2) -> f32, pos: Vec2) -> Sim {
@@ -899,7 +1031,7 @@ mod tests {
         let enemy = Unit::new(
             UnitId::new(1, 0),
             PlayerId(1),
-            Vec2::splat(2.0),
+            at(2.0, 2.0),
             0.0,
             &config.unit,
         );
@@ -933,8 +1065,8 @@ mod tests {
     #[test]
     fn uphill_downhill_and_contour_speeds_follow_the_formula() {
         let slope = |p: Vec2| 0.2 * p.x;
-        let start = Vec2::new(40.0, 64.0);
-        let t = SlopeTuning::default();
+        let start = at(40.0, 64.0);
+        let t = crate::stats::SlopeTuning::default();
         for (target, grade) in [
             (start + Vec2::new(30.0, 0.0), 0.2),  // straight uphill
             (start - Vec2::new(30.0, 0.0), -0.2), // straight downhill
@@ -952,8 +1084,8 @@ mod tests {
 
     #[test]
     fn steep_climb_is_clamped_to_the_minimum_speed() {
-        let mut sim = lone_unit(|p| 2.0 * p.x, Vec2::new(20.0, 64.0));
-        let ticks = ticks_to_walk(&mut sim, Vec2::new(40.0, 64.0));
+        let mut sim = lone_unit(|p| 2.0 * p.x, at(20.0, 64.0));
+        let ticks = ticks_to_walk(&mut sim, at(40.0, 64.0));
         let expected = expected_ticks(&sim, 20.0, sim.config().slope.min_speed_mult);
         assert!(ticks.abs_diff(expected) <= 1, "{ticks} vs {expected}");
     }

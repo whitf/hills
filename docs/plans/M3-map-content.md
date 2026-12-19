@@ -1,6 +1,6 @@
 # M3 — Map content
 
-**Branch:** `m3-map-content` (planning) · **Status:** decisions agreed; M3a in progress
+**Branch:** `m3-map-content` (planning) · **Status:** M3a done
 
 M3 ships in three parts. The first two are headless, like M1a and M2a:
 
@@ -153,71 +153,139 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 1 — centered coordinates
 
-- [ ] `Terrain`: the grid spans `-extent/2..extent/2`. `center()` is
+- [x] `Terrain`: the grid spans `-extent/2..extent/2`. `center()` is
   `Vec2::ZERO`; `rotate_half_turn(p) = -p`. Indexing, `bounds`, `clamp`
-  and `height_at` move with it.
-- [ ] Spawns, `group_goals`, `--battle` targets and the client's camera
+  and `height_at` move with it. *Centering alone wasn't enough for a
+  bit-exact mirror. Two more fixes: (1) on a symmetric terrain, lookups
+  at `p` and `-p` evaluate the same canonical point, so `height_at(-p) ==
+  height_at(p)` and `gradient_at(-p) == -gradient_at(p)` exactly (the
+  terrain knows whether it's symmetric; test terrains that aren't are
+  looked up as-is); (2) separation sums its pushes in fixed point (about
+  1 µm steps), because float sums depended on unit order, and the two
+  teams see their neighbors in different orders. `heights` is now
+  private, behind `heights()` and `from_samples`.*
+- [x] Spawns, `group_goals`, `--battle` targets and the client's camera
   defaults, `--camera` and screenshot commands follow. Update
-  ARCHITECTURE.md's coordinates section.
-- [ ] Test: a mirrored 20v20 battle over 40 seeds ends with mirrored
+  ARCHITECTURE.md's coordinates section. *The same seed now gives
+  different hills, since the noise is sampled at different coordinates.
+  The fight screenshot is now `--ticks 480 --camera 0,0,42`.*
+- [x] Test: a mirrored 20v20 battle over 40 seeds ends with mirrored
   survivors every time (done-when 1). Record the result here, next to
-  the M2 numbers.
+  the M2 numbers. *`tests/symmetry.rs` checks positions, HP and orders
+  bit for bit every tick, with an off-center fight and a second order
+  mid-battle: all 40 seeds stay exact mirrors; 28 end in a draw and 12
+  are still going (mirrored) at the 3000-tick limit. M2 was A 8, B 18,
+  draws 14.*
 
 ### Phase 2 — map features
 
-- [ ] `map.rs` (new): `Feature { kind: Tree | Ruin | Building(kind) |
+- [x] `map.rs` (new): `Feature { kind: Tree | Ruin | Building(kind) |
   .., shape }`, `MapLayout { features }`, `Ground { Open, Shallow, Blocked
-  }` grid.
-- [ ] `MapParams` in `SimConfig` (counts, sizes, `water_level`,
+  }` grid. *`FeatureKind::{Tree, Ruin, House, Tower}` (no nested
+  building kind), `Shape::{Circle, Box}` with containment, cell-overlap
+  (separating axes) and segment tests. The features live on `Map`
+  directly; no separate `MapLayout` type.*
+- [x] `MapParams` in `SimConfig` (counts, sizes, `water_level`,
   `deep_depth`, river width and ford count, keep-out radius around
   spawns). Generation places features in one half and copies each to its
   rotated image; the river is carved into the heightmap before rescaling.
-- [ ] `Map` bundles `Terrain`, `MapLayout` and the ground grid, with one
-  `content_hash`. `Sim` owns a `Map`.
-- [ ] Tests: exact symmetry of features and grid; spawns are open;
+  *Carved after rescaling instead, so `water_level` stays 0 and land
+  starts at 0: only the river is ever under water. The river is `x = 14
+  sin(2π z / 180)`, odd in `z` so it is its own image; it runs the full
+  length of the map, so the three fords are the only crossings. A cell
+  is blocked if any feature overlaps its square at all, so thin walls
+  can't slip between cell centers.*
+- [x] `Map` bundles `Terrain`, `MapLayout` and the ground grid, with one
+  `content_hash`. `Sim` owns a `Map`. *`Sim::from_units` still takes a
+  bare `Terrain` (no features, no water) for the existing tests;
+  `Sim::from_map` takes a full map. The `Welcome` change planned for
+  Phase 5 landed here, because the client checks the hash: `Welcome`
+  now carries `map_seed` and `map_hash`, the client runs
+  `Map::generate` with the terrain and map sections of `config`, and the
+  protocol is version 4.*
+- [x] Tests: exact symmetry of features and grid; spawns are open;
   every feature kind appears; the two spawns are connected (a flood fill,
-  before A* exists).
+  before A* exists). *Plus fords are shallow and the river between them
+  deep, features are dry, and buildings block shots while trees don't.*
 
 ### Phase 3 — obstacles and blocked shots
 
-- [ ] Walking and separation resolve against blocked cells (push a unit's
+- [x] Walking and separation resolve against blocked cells (push a unit's
   circle out of blocked cells); clamping still keeps units on the map.
-- [ ] `shallow_speed_mult` applies on shallow cells, multiplied with the
-  slope multiplier.
-- [ ] Line-of-fire test against building shapes (segment vs oriented box)
+  *`Map::resolve_circle`, after separation. Like separation, it sums its
+  pushes in fixed point so the mirror stays exact.*
+- [x] `shallow_speed_mult` applies on shallow cells, multiplied with the
+  slope multiplier. *In `MovementTuning` (live-tunable), start 0.5.*
+- [x] Line-of-fire test against building shapes (segment vs oriented box)
   for targeting and firing (decision 4); projectiles that cross a
-  building are removed with a `Blocked` event.
-- [ ] Tests: a unit walking into a wall stops at it; separation next to a
+  building are removed with a `Blocked` event. *No in-flight check, and
+  no `Blocked` event: a shot flies the same ground-plane segment that
+  was checked at launch, and buildings don't move, so it could never
+  trigger.*
+- [x] Tests: a unit walking into a wall stops at it; separation next to a
   wall never ends inside it; a ford crossing takes the expected time; a
   unit behind a building isn't targeted; a shot through a building is
-  stopped.
+  stopped. *`tests/obstacles.rs`. The ford test is shallow water
+  doubling a walk's time. Trees and ruins letting shots through is
+  tested instead of in-flight blocking. The M1 steering tests in
+  `sim.rs` now run on bare hills, since the map center is a river.*
 
 ### Phase 4 — pathfinding
 
-- [ ] `path.rs` (new): A* per decision 5, over the radius-grown grid, with
-  a reusable scratch buffer so searches don't allocate.
-- [ ] Units carry a path (waypoints) for `MoveTo`, `AttackMove` and
+- [x] `path.rs` (new): A* per decision 5, over the radius-grown grid, with
+  a reusable scratch buffer so searches don't allocate. *`NavGrid` (the
+  clearance grid, with every edge's travel cost precomputed) and
+  `Pathfinder`. Heap ties break on keys that mirror (distance to goal,
+  then side of the start–goal line), so the mirrored battle stays exact.
+  Two speed-ups beyond the plan: the heuristic is weighted
+  (`path_heuristic_weight` 1.25: estimates at flat speed, so paths are
+  at most 1.25× the best), and units in a group share one search: a
+  path planned this tick is joined by later units that start and end
+  within `path_share_radius` (15 m) of it. A clear straight line skips
+  the search only if it's within the same 1.25× bound, or a steep hill
+  in the way would be climbed. Smoothing doubles and bisects how far it
+  skips, rather than re-checking every point.*
+- [x] Units carry a path (waypoints) for `MoveTo`, `AttackMove` and
   `Attack`. Walking steers to the next waypoint; arrival and crowd-stall
-  rules apply at the last one.
-- [ ] Repath when the goal changes, when a chased target moves more than
+  rules apply at the last one. *`Unit::path`, `path_goal`, `stalled`;
+  `Unit::set_order` clears them.*
+- [x] Repath when the goal changes, when a chased target moves more than
   `repath_distance`, or when a unit has made no progress for
-  `stuck_ticks`. Tuning in `MovementTuning`.
-- [ ] Tests: path around a wall; ridge route beats climbing over a hill
+  `stuck_ticks`. Tuning in `MovementTuning`. *Plus `path_budget`: each
+  player plans at most 10 paths a tick; the rest wait a tick or keep
+  their old path. Per player, so both sides are treated alike.*
+- [x] Tests: path around a wall; ridge route beats climbing over a hill
   when faster (and not when slower); ford beats the long way; no path
   through deep water; goal inside a building snaps outside; same inputs
-  give the same path.
+  give the same path. *`tests/pathing.rs`, as a steep hill (go round)
+  and a gentle one (go over). Also: an attack walks round a building for
+  a clear shot, a group of 20 shares one search, and a path's mirror is
+  the mirrored path.*
 - [ ] Measure 40 simultaneous repaths in release; note it here
-  (done-when 6).
+  (done-when 6). *Not met yet. `cargo test --release -p hills-sim --test
+  pathing -- --ignored --nocapture` orders both armies across the map in
+  one tick: **5.3–6.3 ms** on 4 of 5 seeds (2 searches, 38 joins), 13 ms
+  on the fifth (4 searches). One cross-map search is about 2.5 ms. This
+  was measured with another program using 125% CPU (load average ~10),
+  so it's pessimistic; to be re-measured on a quiet machine. The per-tick
+  cost is bounded either way by `path_budget`.*
+- *Debug builds now compile `hills-sim` at `opt-level = 1`: the mirrored
+  battle test took 24 s unoptimized, 4.4 s now.*
 
 ### Phase 5 — proto, server and finish
 
-- [ ] `Welcome` sends map params and the map hash; the client rebuilds the
-  map and checks the hash. Protocol version 4.
-- [ ] `Snapshot` events include `Blocked`. Units' current paths are not
+- [x] `Welcome` sends map params and the map hash; the client rebuilds the
+  map and checks the hash. Protocol version 4. *Done in Phase 2.*
+- [x] `Snapshot` events include `Blocked`. Units' current paths are not
   sent (the client draws them only for its own units, from a debug
-  message, in M3c).
-- [ ] `--battle` runs on a featured map. Update DESIGN.md's map-features
-  table with what was built. CI green.
+  message, in M3c). *No `Blocked` event (see Phase 3). Paths aren't
+  sent.*
+- [x] `--battle` runs on a featured map. Update DESIGN.md's map-features
+  table with what was built. CI green. *`--battle` (default seed) plays
+  to a draw at tick 1276 in 30 ms, with the armies trading fire across
+  the river. The server logs the map hash now. The game still runs, but
+  features and water aren't drawn until M3c, so units walk round things
+  you can't see yet.*
 
 ## M3b tasks (branch `m3b-ai`)
 

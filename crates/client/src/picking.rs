@@ -108,24 +108,21 @@ mod tests {
     use crate::camera::{CameraParams, RtsCamera};
 
     fn cam(terrain: &Terrain) -> Projector {
-        let c = RtsCamera::new(
-            CameraParams::default(),
-            Vec2::new(32.0, 32.0),
-            40.0,
-            terrain,
-        );
+        let c = RtsCamera::new(CameraParams::default(), Vec2::new(0.0, 0.0), 40.0, terrain);
         Projector::new(&c, Vec2::new(1280.0, 720.0))
     }
 
     #[test]
     fn ground_pick_round_trips_through_the_screen() {
-        let terrain = Terrain::from_fn(64, 1.0, |p| (p.x * 0.2).sin() * 3.0 + p.y * 0.1);
+        let terrain = Terrain::from_fn(64, 1.0, |p| {
+            ((p.x + 32.0) * 0.2).sin() * 3.0 + (p.y + 32.0) * 0.1
+        });
         let proj = cam(&terrain);
         let params = PickParams::default();
         for g in [
-            Vec2::new(32.0, 32.0),
-            Vec2::new(20.0, 40.0),
-            Vec2::new(45.0, 25.0),
+            Vec2::new(0.0, 0.0),
+            Vec2::new(-12.0, 8.0),
+            Vec2::new(13.0, -7.0),
         ] {
             let world = terrain.surface_point(g);
             let px = proj.world_to_screen(world).unwrap();
@@ -146,7 +143,7 @@ mod tests {
             None
         );
         // A ray that lands outside the map.
-        let far = terrain.surface_point(Vec2::new(32.0, 32.0)) + Vec3::new(500.0, 0.0, 0.0);
+        let far = terrain.surface_point(Vec2::new(0.0, 0.0)) + Vec3::new(500.0, 0.0, 0.0);
         let (o, _) = proj.ray(Vec2::ZERO);
         let d = (far - o).normalize();
         assert_eq!(pick_ground(&terrain, o, d, &PickParams::default()), None);
@@ -157,9 +154,9 @@ mod tests {
         let terrain = Terrain::flat(64, 1.0, 0.0);
         let proj = cam(&terrain);
         let params = PickParams::default();
-        let a = (UnitId::new(0, 0), Vec2::new(30.0, 32.0));
-        let b = (UnitId::new(1, 0), Vec2::new(31.5, 32.0));
-        let far = (UnitId::new(2, 0), Vec2::new(50.0, 20.0));
+        let a = (UnitId::new(0, 0), Vec2::new(-2.0, 0.0));
+        let b = (UnitId::new(1, 0), Vec2::new(-0.5, 0.0));
+        let far = (UnitId::new(2, 0), Vec2::new(18.0, -12.0));
         let units = [a, b, far];
         let at = |p: Vec2| {
             proj.world_to_screen(unit_center(&terrain, p, &params))

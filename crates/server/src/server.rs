@@ -116,9 +116,8 @@ impl<T: Transport> Server<T> {
                     ServerMsg::Welcome {
                         player,
                         team,
-                        terrain_seed: self.sim.seed(),
-                        terrain_params: self.sim.config().terrain.clone(),
-                        terrain_hash: self.sim.terrain().content_hash(),
+                        map_seed: self.sim.seed(),
+                        map_hash: self.sim.map().content_hash(),
                         config: Box::new(self.sim.config().clone()),
                     },
                 );
