@@ -179,18 +179,34 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 2 — map features
 
-- [ ] `map.rs` (new): `Feature { kind: Tree | Ruin | Building(kind) |
+- [x] `map.rs` (new): `Feature { kind: Tree | Ruin | Building(kind) |
   .., shape }`, `MapLayout { features }`, `Ground { Open, Shallow, Blocked
-  }` grid.
-- [ ] `MapParams` in `SimConfig` (counts, sizes, `water_level`,
+  }` grid. *`FeatureKind::{Tree, Ruin, House, Tower}` (no nested
+  building kind), `Shape::{Circle, Box}` with containment, cell-overlap
+  (separating axes) and segment tests. The features live on `Map`
+  directly; no separate `MapLayout` type.*
+- [x] `MapParams` in `SimConfig` (counts, sizes, `water_level`,
   `deep_depth`, river width and ford count, keep-out radius around
   spawns). Generation places features in one half and copies each to its
   rotated image; the river is carved into the heightmap before rescaling.
-- [ ] `Map` bundles `Terrain`, `MapLayout` and the ground grid, with one
-  `content_hash`. `Sim` owns a `Map`.
-- [ ] Tests: exact symmetry of features and grid; spawns are open;
+  *Carved after rescaling instead, so `water_level` stays 0 and land
+  starts at 0: only the river is ever under water. The river is `x = 14
+  sin(2π z / 180)`, odd in `z` so it is its own image; it runs the full
+  length of the map, so the three fords are the only crossings. A cell
+  is blocked if any feature overlaps its square at all, so thin walls
+  can't slip between cell centers.*
+- [x] `Map` bundles `Terrain`, `MapLayout` and the ground grid, with one
+  `content_hash`. `Sim` owns a `Map`. *`Sim::from_units` still takes a
+  bare `Terrain` (no features, no water) for the existing tests;
+  `Sim::from_map` takes a full map. The `Welcome` change planned for
+  Phase 5 landed here, because the client checks the hash: `Welcome`
+  now carries `map_seed` and `map_hash`, the client runs
+  `Map::generate` with the terrain and map sections of `config`, and the
+  protocol is version 4.*
+- [x] Tests: exact symmetry of features and grid; spawns are open;
   every feature kind appears; the two spawns are connected (a flood fill,
-  before A* exists).
+  before A* exists). *Plus fords are shallow and the river between them
+  deep, features are dry, and buildings block shots while trees don't.*
 
 ### Phase 3 — obstacles and blocked shots
 
@@ -225,8 +241,8 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 5 — proto, server and finish
 
-- [ ] `Welcome` sends map params and the map hash; the client rebuilds the
-  map and checks the hash. Protocol version 4.
+- [x] `Welcome` sends map params and the map hash; the client rebuilds the
+  map and checks the hash. Protocol version 4. *Done in Phase 2.*
 - [ ] `Snapshot` events include `Blocked`. Units' current paths are not
   sent (the client draws them only for its own units, from a debug
   message, in M3c).

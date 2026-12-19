@@ -7,6 +7,7 @@ use rand_chacha::ChaCha8Rng;
 use crate::TICK_DT;
 use crate::command::Command;
 use crate::ids::{PlayerId, Team, UnitId};
+use crate::map::Map;
 use crate::projectile::{Event, Outcome, Projectile, ProjectileId};
 use crate::rules::{elevation_damage, slope_speed_multiplier};
 use crate::stats::{SimConfig, SlopeTuning};
@@ -23,7 +24,7 @@ pub struct Sim {
     tick: u32,
     seed: u64,
     config: SimConfig,
-    terrain: Terrain,
+    map: Map,
     units: Vec<Unit>,
     projectiles: Vec<Projectile>,
     next_projectile: u32,
@@ -54,22 +55,29 @@ impl Sim {
         Self::new(seed, SimConfig::default())
     }
 
-    /// A deathmatch with the given tuning.
+    /// A deathmatch with the given tuning, on the map generated from the
+    /// seed.
     pub fn new(seed: u64, config: SimConfig) -> Self {
-        let terrain = Terrain::generate_rolling_hills(seed, &config.terrain);
-        let mut sim = Self::from_units(seed, config, terrain, Vec::new());
+        let map = Map::generate(seed, &config.terrain, &config.map);
+        let mut sim = Self::from_map(seed, config, map, Vec::new());
         sim.spawn_armies(crate::UNITS_PER_SIDE);
         sim
     }
 
-    /// A sim with the given terrain and units, for tests and tools. Unit ids
-    /// must be unique.
+    /// A sim on bare terrain (no features or water) with the given units,
+    /// for tests and tools. Unit ids must be unique.
     pub fn from_units(seed: u64, config: SimConfig, terrain: Terrain, units: Vec<Unit>) -> Self {
+        Self::from_map(seed, config, Map::bare(terrain), units)
+    }
+
+    /// A sim on the given map with the given units, for tests and tools.
+    /// Unit ids must be unique.
+    pub fn from_map(seed: u64, config: SimConfig, map: Map, units: Vec<Unit>) -> Self {
         Self {
             tick: 0,
             seed,
             config,
-            terrain,
+            map,
             units,
             projectiles: Vec::new(),
             next_projectile: 0,
@@ -147,7 +155,11 @@ impl Sim {
     }
 
     pub fn terrain(&self) -> &Terrain {
-        &self.terrain
+        self.map.terrain()
+    }
+
+    pub fn map(&self) -> &Map {
+        &self.map
     }
 
     /// Living units. Dead units are removed.
@@ -173,11 +185,12 @@ impl Sim {
     }
 
     /// Replaces the tuning between ticks (the live tuning UI). The terrain
-    /// section is ignored: terrain can't change mid-match. Invalid values
-    /// are rejected and nothing changes.
+    /// and map sections are ignored: the map can't change mid-match.
+    /// Invalid values are rejected and nothing changes.
     pub fn set_config(&mut self, mut config: SimConfig) -> Result<(), String> {
         config.validate()?;
         config.terrain = self.config.terrain.clone();
+        config.map = self.config.map.clone();
         for u in &mut self.units {
             u.hp = u.hp.min(config.unit.max_hp);
         }
@@ -229,7 +242,7 @@ impl Sim {
         idx.iter()
             .map(|&i| {
                 let offset = (self.units[i].pos - centroid) * scale;
-                self.terrain.clamp(target + offset, margin)
+                self.map.terrain().clamp(target + offset, margin)
             })
             .collect()
     }
@@ -345,7 +358,7 @@ impl Sim {
                     }
                     let dir = to / dist;
                     let step = slope_step(
-                        &self.terrain,
+                        self.map.terrain(),
                         &self.config.slope,
                         u.pos,
                         dir,
@@ -372,7 +385,7 @@ impl Sim {
         self.separate();
         let margin = self.config.unit.radius;
         for u in &mut self.units {
-            u.pos = self.terrain.clamp(u.pos, margin);
+            u.pos = self.map.terrain().clamp(u.pos, margin);
         }
         let mv = &self.config.movement;
         for (u, walked) in self.units.iter_mut().zip(&walked) {
@@ -468,9 +481,10 @@ impl Sim {
     fn fire(&mut self, i: usize, t: usize) {
         let combat = &self.config.combat;
         let (shooter, target) = (&self.units[i], &self.units[t]);
-        let from = self.terrain.surface_point(shooter.pos) + Vec3::Y * combat.muzzle_height;
-        let aim = self.terrain.surface_point(target.pos) + Vec3::Y * combat.aim_height;
-        let dh = self.terrain.height_at(shooter.pos) - self.terrain.height_at(target.pos);
+        let from = self.map.terrain().surface_point(shooter.pos) + Vec3::Y * combat.muzzle_height;
+        let aim = self.map.terrain().surface_point(target.pos) + Vec3::Y * combat.aim_height;
+        let dh =
+            self.map.terrain().height_at(shooter.pos) - self.map.terrain().height_at(target.pos);
         let id = ProjectileId(self.next_projectile);
         self.next_projectile += 1;
         self.projectiles.push(Projectile {

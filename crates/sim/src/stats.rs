@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::map::MapParams;
 use crate::terrain::TerrainParams;
 
 /// Everything that tunes a match.
@@ -15,6 +16,7 @@ pub struct SimConfig {
     pub combat: CombatTuning,
     pub spawn: SpawnParams,
     pub terrain: TerrainParams,
+    pub map: MapParams,
 }
 
 /// The single stat block shared by all units.
@@ -202,7 +204,7 @@ impl SimConfig {
         if self.combat.max_elevation_bonus >= 1.0 {
             return Err("combat.max_elevation_bonus must be below 1".into());
         }
-        Ok(())
+        self.map.validate()
     }
 }
 

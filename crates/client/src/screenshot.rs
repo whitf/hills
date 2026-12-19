@@ -53,9 +53,9 @@ pub fn run(args: &ScreenshotArgs) -> Result<()> {
     }
     let (focus, distance) = args
         .camera
-        .unwrap_or((game.terrain.center() - Vec2::new(62.0, 0.0), 70.0));
+        .unwrap_or((game.map.terrain().center() - Vec2::new(62.0, 0.0), 70.0));
     game.camera.focus = focus;
-    game.camera.focus_height = game.terrain.height_at(focus);
+    game.camera.focus_height = game.map.terrain().height_at(focus);
     game.camera.distance = distance;
 
     let gpu = Gpu::new(gpu::instance(None), None)?;
@@ -103,7 +103,7 @@ fn render(gpu: &Gpu, game: &Game) -> Result<Vec<u8>> {
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
-    let mut renderer = Renderer::new(device, srgb, (WIDTH, HEIGHT), &game.terrain, false);
+    let mut renderer = Renderer::new(device, srgb, (WIDTH, HEIGHT), game.map.terrain(), false);
     let viewport = Vec2::new(WIDTH as f32, HEIGHT as f32);
     let proj = Projector::new(&game.camera, viewport);
     let (units, overlay) = game.scene(Instant::now(), game.camera.eye());

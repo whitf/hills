@@ -192,7 +192,7 @@ impl Running {
             &gpu.device,
             scene_format,
             (surface_config.width, surface_config.height),
-            &game.terrain,
+            game.map.terrain(),
             gpu.wireframe,
         );
         let tuning = TuningPanel::new(&game.config);
@@ -386,7 +386,7 @@ impl Running {
         let game = &mut self.game;
         game.camera.zoom(std::mem::take(&mut self.input.scroll));
         let pan = self.input.pan(viewport, game.camera.params.edge_pan_px);
-        game.camera.update(dt, pan, &game.terrain);
+        game.camera.update(dt, pan, game.map.terrain());
         game.update_view(now);
         let proj = Projector::new(&game.camera, viewport);
         if game.selection.ids().is_empty() {
@@ -424,7 +424,7 @@ impl Running {
             underruns: game.buffer.underruns,
             clock_snaps: game.buffer.snaps,
             cursor: cursor_ground.map(|p| {
-                let g = game.terrain.gradient_at(Vec2::new(p.x, p.z));
+                let g = game.map.terrain().gradient_at(Vec2::new(p.x, p.z));
                 (p, g.length().atan().to_degrees())
             }),
             projectiles: game.view.projectiles.len(),
