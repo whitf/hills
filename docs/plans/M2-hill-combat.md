@@ -1,6 +1,6 @@
 # M2 — Hill mechanics & combat
 
-**Branch:** `m2-hill-combat` (planning) · **Status:** M2a done; M2b next
+**Branch:** `m2-hill-combat` (planning) · **Status:** M2a merged; M2b done
 
 M2 ships in two parts, the same way as M1:
 
@@ -299,8 +299,19 @@ events out once, even across a clock snap (tested).*
   sending.*
 - [x] Match-over banner with the winner and a "Restart" button
   (`DebugRestart`).
-- [ ] Measure performance with 40 units and ~100 projectiles; note the
-  result here.
-- [ ] Screenshot of a fight via `--screenshot` (the opening orders become
+- [x] Measure performance with 40 units and ~100 projectiles; note the
+  result here. *A real 20v20 battle peaks at **18** projectiles in flight
+  (`hills-server --battle` now reports the peak), so ~100 doesn't happen
+  in play; it would add about 600 overlay vertices. Measured through a
+  full battle (`hills --battle`), debug build, 2400×1350 physical at
+  150%: **59.6 FPS average, 56 minimum**, the same as M1's build run back
+  to back on the same machine (59.4–59.6). The CPU-per-frame figure varied
+  4.8–9.3 ms between identical runs of either build, so it's noise from
+  other load (another build was running), not a regression. Not a clean
+  60: the compositor drops the odd frame for both builds.*
+- [x] Screenshot of a fight via `--screenshot` (the opening orders become
   attack-moves so there's a fight at the chosen tick). Update README and
-  this plan. CI green.
+  this plan. CI green. *`docs/screenshots/m2b-fight.png`:
+  `--ticks 480 --camera 128,128,42 --select-all`. The client also gained
+  `--battle` (both seats attack-move to the center at start), handy for
+  watching a fight.*
