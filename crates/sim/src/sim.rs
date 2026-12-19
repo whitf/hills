@@ -7,7 +7,8 @@ use rand_chacha::ChaCha8Rng;
 use crate::TICK_DT;
 use crate::command::Command;
 use crate::ids::{PlayerId, Team, UnitId};
-use crate::stats::SimConfig;
+use crate::rules::slope_speed_multiplier;
+use crate::stats::{SimConfig, SlopeTuning};
 use crate::terrain::{Terrain, rotate_half_turn};
 use crate::unit::{Order, Unit, facing_of, wrap_angle};
 
@@ -45,6 +46,19 @@ impl Sim {
         };
         sim.spawn_armies(crate::UNITS_PER_SIDE);
         sim
+    }
+
+    /// A sim with the given terrain and units, for tests and tools. Unit ids
+    /// must be unique.
+    pub fn from_units(seed: u64, config: SimConfig, terrain: Terrain, units: Vec<Unit>) -> Self {
+        Self {
+            tick: 0,
+            seed,
+            config,
+            terrain,
+            units,
+            rng: ChaCha8Rng::seed_from_u64(seed),
+        }
     }
 
     /// Spawns `per_side` units per team. Team A's units are laid out in a
@@ -189,12 +203,13 @@ impl Sim {
     /// Advances the simulation by one tick ([`TICK_DT`] seconds).
     pub fn step(&mut self) {
         let mv = &self.config.movement;
-        let full_step = self.config.unit.move_speed * TICK_DT;
+        let flat_step = self.config.unit.move_speed * TICK_DT;
 
-        // 1. Walk toward targets. Remember the distance left, for the stall
+        // 1. Walk toward targets, at a speed set by the slope along the way.
+        //    Remember the distance left and the step taken, for the stall
         //    check after separation.
-        let mut remaining = vec![f32::NAN; self.units.len()];
-        for (u, rem) in self.units.iter_mut().zip(&mut remaining) {
+        let mut walked = vec![None; self.units.len()];
+        for (u, walked) in self.units.iter_mut().zip(&mut walked) {
             let Order::MoveTo(target) = u.order else {
                 continue;
             };
@@ -204,14 +219,21 @@ impl Sim {
                 u.order = Order::Idle;
                 continue;
             }
-            let step = full_step.min(dist);
-            let vel = to / dist * step;
-            u.pos += vel;
-            u.facing = facing_of(vel);
+            let dir = to / dist;
+            let step = slope_step(
+                &self.terrain,
+                &self.config.slope,
+                u.pos,
+                dir,
+                flat_step,
+                dist,
+            );
+            u.pos += dir * step;
+            u.facing = facing_of(dir);
             if dist - step <= mv.arrive_radius {
                 u.order = Order::Idle;
             } else {
-                *rem = dist;
+                *walked = Some((dist, step));
             }
         }
 
@@ -225,12 +247,12 @@ impl Sim {
         // 3. A unit near its goal that the crowd stopped from making progress
         //    has arrived as well as it can.
         let mv = &self.config.movement;
-        for (u, &before) in self.units.iter_mut().zip(&remaining) {
-            let Order::MoveTo(target) = u.order else {
+        for (u, walked) in self.units.iter_mut().zip(&walked) {
+            let (Order::MoveTo(target), Some((before, step))) = (u.order, *walked) else {
                 continue;
             };
             let after = target.distance(u.pos);
-            if after < mv.crowd_arrive_radius && before - after < mv.stall_fraction * full_step {
+            if after < mv.crowd_arrive_radius && before - after < mv.stall_fraction * step {
                 u.order = Order::Idle;
             }
         }
@@ -272,6 +294,22 @@ impl Sim {
             }
         }
     }
+}
+
+/// How far a unit at `pos` walks this tick in direction `dir`: the flat
+/// step scaled by the slope multiplier, never past `dist`. The grade is
+/// sampled at the middle of the step.
+fn slope_step(
+    terrain: &Terrain,
+    slope: &SlopeTuning,
+    pos: Vec2,
+    dir: Vec2,
+    flat_step: f32,
+    dist: f32,
+) -> f32 {
+    let mid = pos + dir * (0.5 * flat_step.min(dist));
+    let grade = terrain.gradient_at(mid).dot(dir);
+    (flat_step * slope_speed_multiplier(grade, slope)).min(dist)
 }
 
 #[cfg(test)]
@@ -591,5 +629,70 @@ mod tests {
 
         let s3 = Sim::new_deathmatch(100);
         assert_ne!(Sim::new_deathmatch(99).units(), s3.units());
+    }
+
+    /// One unit of team A alone on a 128 m map, with `h` as the terrain.
+    pub(crate) fn lone_unit(h: impl Fn(Vec2) -> f32, pos: Vec2) -> Sim {
+        let config = SimConfig::default();
+        let unit = Unit {
+            id: UnitId::new(0, 0),
+            owner: PlayerId(0),
+            pos,
+            facing: 0.0,
+            order: Order::Idle,
+        };
+        Sim::from_units(0, config, Terrain::from_fn(128, 1.0, h), vec![unit])
+    }
+
+    /// Ticks for the lone unit to walk to `target`.
+    fn ticks_to_walk(sim: &mut Sim, target: Vec2) -> u32 {
+        let id = sim.units()[0].id;
+        sim.apply(
+            PlayerId(0),
+            &Command::Move {
+                units: vec![id],
+                target,
+            },
+        );
+        let mut ticks = 0;
+        while sim.unit(id).unwrap().order != Order::Idle {
+            sim.step();
+            ticks += 1;
+            assert!(ticks < 2000, "never arrived");
+        }
+        ticks
+    }
+
+    fn expected_ticks(sim: &Sim, dist: f32, mult: f32) -> u32 {
+        let step = sim.config().unit.move_speed * mult * TICK_DT;
+        ((dist - sim.config().movement.arrive_radius) / step).ceil() as u32
+    }
+
+    #[test]
+    fn uphill_downhill_and_contour_speeds_follow_the_formula() {
+        let slope = |p: Vec2| 0.2 * p.x;
+        let start = Vec2::new(40.0, 64.0);
+        let t = SlopeTuning::default();
+        for (target, grade) in [
+            (start + Vec2::new(30.0, 0.0), 0.2),  // straight uphill
+            (start - Vec2::new(30.0, 0.0), -0.2), // straight downhill
+            (start + Vec2::new(0.0, 30.0), 0.0),  // along the contour
+        ] {
+            let mut sim = lone_unit(slope, start);
+            let ticks = ticks_to_walk(&mut sim, target);
+            let expected = expected_ticks(&sim, 30.0, slope_speed_multiplier(grade, &t));
+            assert!(
+                ticks.abs_diff(expected) <= 1,
+                "grade {grade}: {ticks} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn steep_climb_is_clamped_to_the_minimum_speed() {
+        let mut sim = lone_unit(|p| 2.0 * p.x, Vec2::new(20.0, 64.0));
+        let ticks = ticks_to_walk(&mut sim, Vec2::new(40.0, 64.0));
+        let expected = expected_ticks(&sim, 20.0, sim.config().slope.min_speed_mult);
+        assert!(ticks.abs_diff(expected) <= 1, "{ticks} vs {expected}");
     }
 }

@@ -123,14 +123,15 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 1 — slope speed
 
-- [ ] `stats.rs`: `SlopeTuning { uphill_penalty: 1.5, downhill_bonus: 0.5,
+- [x] `stats.rs`: `SlopeTuning { uphill_penalty: 1.5, downhill_bonus: 0.5,
   min_speed_mult: 0.4, max_speed_mult: 1.25 }` in `SimConfig` as `slope`.
-- [ ] `rules.rs` (new): `pub fn slope_speed_multiplier(grade, &SlopeTuning)`.
+- [x] `rules.rs` (new): `pub fn slope_speed_multiplier(grade, &SlopeTuning)`.
   Pure function, so the client can show it too.
-- [ ] `Sim::step`: the grade is `gradient_at(pos) · dir` (directional
-  derivative), so the multiplier applies to each step. Sampling at the
-  step's midpoint is more accurate; use it if the tests show drift.
-- [ ] Tests: formula at grade 0, ±0.2, and the clamps; a unit walking up a
+- [x] `Sim::step`: the grade is `gradient_at(pos) · dir` (directional
+  derivative), so the multiplier applies to each step. *Sampled at the
+  step's midpoint. `SimConfig::validate` also landed here, and
+  `Sim::from_units` (planned for Phase 3) was needed for these tests.*
+- [x] Tests: formula at grade 0, ±0.2, and the clamps; a unit walking up a
   constant 0.2 slope (built with `Terrain::from_fn`) takes the time the
   formula predicts (±1 tick); walking along a contour line is full speed.
 

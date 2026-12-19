@@ -16,6 +16,7 @@
 
 pub mod command;
 pub mod ids;
+pub mod rules;
 pub mod sim;
 pub mod stats;
 pub mod terrain;
@@ -25,7 +26,7 @@ pub use command::Command;
 pub use glam::{Vec2, Vec3};
 pub use ids::{PlayerId, Team, UnitId};
 pub use sim::Sim;
-pub use stats::{MovementTuning, SimConfig, SpawnParams, UnitStats};
+pub use stats::{CombatTuning, MovementTuning, SimConfig, SlopeTuning, SpawnParams, UnitStats};
 pub use terrain::{Terrain, TerrainParams};
 pub use unit::{Order, Unit};
 
