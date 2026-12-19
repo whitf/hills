@@ -38,7 +38,9 @@ Controls:
   penalty from height.
 - `F2`: live tuning window. The debug panel can switch you to the red side.
 
-Status: M2, hill mechanics and combat. Slope changes speed, height changes
+Status: M3 in progress. Maps now have a river with fords, trees, ruins and
+buildings, and units find slope-aware paths around them; the game doesn't
+draw the features or water yet (M3c). Slope changes speed, height changes
 damage, and the match ends when a side is wiped out. Offline only, against
 an embedded server; red fights back but has no AI yet.
 
