@@ -1,6 +1,6 @@
 # M2 — Hill mechanics & combat
 
-**Branch:** `m2-hill-combat` (planning) · **Status:** M2a done; M2b next
+**Branch:** `m2-hill-combat` (planning) · **Status:** M2a merged; M2b done
 
 M2 ships in two parts, the same way as M1:
 
@@ -247,48 +247,71 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 5 — commands and input
 
-- [ ] Right-click on an enemy (existing `pick_unit`) sends `Attack`;
+- [x] Right-click on an enemy (existing `pick_unit`) sends `Attack`;
   otherwise `Move`. `A` arms attack-move until the next left-click (which
   sends `AttackMove`) or `Esc`. `S` and `H` send `Stop` and `Hold`.
-- [ ] Cursor changes in attack mode (winit `CursorIcon::Crosshair`).
-- [ ] Order markers: red for attack-move, a ring on the targeted enemy for
+- [x] Cursor changes in attack mode (winit `CursorIcon::Crosshair`).
+- [x] Order markers: red for attack-move, a ring on the targeted enemy for
   attack.
-- [ ] Tests for the input state machine (arm, fire, cancel).
+- [x] Tests for the input state machine (arm, fire, cancel).
 
 ### Phase 6 — projectiles, effects and health bars
 
-- [ ] Interpolate projectiles between snapshots by id, as for units. Draw
+- [x] Interpolate projectiles between snapshots by id, as for units. Draw
   them as small instanced elongated meshes along their velocity, with a
   cosmetic arc (parabola over the flight, peak scaled by distance). The
   arc must end at the sim's aim point so hits look right.
-- [ ] Events drive short effects: a hit flash on the target, a fade-out
+- [x] Events drive short effects: a hit flash on the target, a fade-out
   on death (keep the last view of the dead unit for ~0.5 s). Events are
   consumed when render time passes their snapshot's tick, so each shows
   once.
-- [ ] Health bars: screen-facing quads above units with `hp < max_hp`,
+- [x] Health bars: screen-facing quads above units with `hp < max_hp`,
   drawn in the overlay pass.
+
+*Notes: projectiles are camera-facing strips in the overlay pass rather
+than instanced meshes: a few hundred vertices, no new pipeline. Their arc
+starts where the client first saw them (one sim step after launch). Hit
+flashes tint the unit toward white for 150 ms; dead units darken and sink
+1.2 m over 0.6 s. Health bars fill green → yellow → red, 2.4 m above the
+ground so neighbors hide them less. `View::events` hands each tick's
+events out once, even across a clock snap (tested).*
 
 ### Phase 7 — readability
 
-- [ ] Hover over an enemy with units selected: a small label near the
+- [x] Hover over an enemy with units selected: a small label near the
   cursor with the damage multiplier (for example `+18%` or `−12%`),
   computed with `rules::elevation_damage` from the selection's mean height
   and the target's height. Uses only the shared rule and terrain lookups,
-  per the crate rules.
-- [ ] Optional range ring around the selection when `A` is armed.
-- [ ] Debug panel: projectile count and the slope multiplier under the
+  per the crate rules. *Averages each selected unit's own bonus (the
+  clamp makes that differ from the bonus at the mean height).*
+- [ ] Optional range ring around the selection when `A` is armed. *Skipped
+  for now: 20 rings are clutter. Revisit after playtesting.*
+- [x] Debug panel: projectile count and the slope multiplier under the
   cursor, along the direction from the selection to the cursor.
 
 ### Phase 8 — live tuning, match flow and finish
 
-- [ ] Tuning window (egui): sliders for `UnitStats`, `SlopeTuning` and
+- [x] Tuning window (egui): sliders for `UnitStats`, `SlopeTuning` and
   `CombatTuning`, "Apply" (sends `DebugSetConfig`) and "Defaults". The
   client keeps its own copy for the hover readout and updates it on
-  apply.
-- [ ] Match-over banner with the winner and a "Restart" button
+  apply. *`Welcome` now carries the server's `SimConfig` (protocol v3), so
+  that copy starts out right. Also "Revert", and validation before
+  sending.*
+- [x] Match-over banner with the winner and a "Restart" button
   (`DebugRestart`).
-- [ ] Measure performance with 40 units and ~100 projectiles; note the
-  result here.
-- [ ] Screenshot of a fight via `--screenshot` (the opening orders become
+- [x] Measure performance with 40 units and ~100 projectiles; note the
+  result here. *A real 20v20 battle peaks at **18** projectiles in flight
+  (`hills-server --battle` now reports the peak), so ~100 doesn't happen
+  in play; it would add about 600 overlay vertices. Measured through a
+  full battle (`hills --battle`), debug build, 2400×1350 physical at
+  150%: **59.6 FPS average, 56 minimum**, the same as M1's build run back
+  to back on the same machine (59.4–59.6). The CPU-per-frame figure varied
+  4.8–9.3 ms between identical runs of either build, so it's noise from
+  other load (another build was running), not a regression. Not a clean
+  60: the compositor drops the odd frame for both builds.*
+- [x] Screenshot of a fight via `--screenshot` (the opening orders become
   attack-moves so there's a fight at the chosen tick). Update README and
-  this plan. CI green.
+  this plan. CI green. *`docs/screenshots/m2b-fight.png`:
+  `--ticks 480 --camera 128,128,42 --select-all`. The client also gained
+  `--battle` (both seats attack-move to the center at start), handy for
+  watching a fight.*

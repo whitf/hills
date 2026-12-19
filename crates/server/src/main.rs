@@ -125,8 +125,10 @@ fn battle<T: Transport>(server: &mut Server<T>, limit: u64) -> Result<()> {
         );
     }
     let start = std::time::Instant::now();
+    let mut peak_projectiles = 0;
     for _ in 0..limit {
         server.tick();
+        peak_projectiles = peak_projectiles.max(server.sim().projectiles().len());
         if server.sim().outcome() != Outcome::Ongoing {
             break;
         }
@@ -140,7 +142,8 @@ fn battle<T: Transport>(server: &mut Server<T>, limit: u64) -> Result<()> {
     };
     let game_time = sim.tick() as f64 / hills_sim::TICK_HZ as f64;
     let summary = format!(
-        "tick {} ({game_time:.1} s of game time, {:.2?} wall time), survivors A {} B {}",
+        "tick {} ({game_time:.1} s of game time, {:.2?} wall time), survivors A {} B {}, \
+         at most {peak_projectiles} projectiles in flight",
         sim.tick(),
         start.elapsed(),
         survivors(Team::A),

@@ -6,7 +6,7 @@
 //! queries (height/slope lookups for rendering and picking).
 //!
 //! ```text
-//! hills [--seed N] [--no-vsync]
+//! hills [--seed N] [--no-vsync] [--battle]
 //! hills --screenshot out.png [--seed N] [--ticks N] [--camera x,z,dist] [--select-all]
 //! ```
 
@@ -25,7 +25,7 @@ mod selection;
 use anyhow::{Context, Result, bail};
 use glam::Vec2;
 
-const USAGE: &str = "usage: hills [--seed N] [--no-vsync]\n       \
+const USAGE: &str = "usage: hills [--seed N] [--no-vsync] [--battle]\n       \
      hills --screenshot <out.png> [--seed N] [--ticks N] [--camera x,z,dist] [--select-all]";
 
 /// Default scene for `--screenshot`: 3 s after the opening orders.
@@ -55,6 +55,7 @@ fn main() -> Result<()> {
     let mut camera = None;
     let mut select_all = false;
     let mut vsync = true;
+    let mut battle = false;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = |name: &str| {
@@ -68,6 +69,7 @@ fn main() -> Result<()> {
             "--camera" => camera = Some(parse_camera(&value("--camera")?)?),
             "--select-all" => select_all = true,
             "--no-vsync" => vsync = false,
+            "--battle" => battle = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -84,6 +86,10 @@ fn main() -> Result<()> {
             camera,
             select_all,
         }),
-        None => app::run(seed, vsync),
+        None => app::run(app::Options {
+            seed,
+            vsync,
+            battle,
+        }),
     }
 }

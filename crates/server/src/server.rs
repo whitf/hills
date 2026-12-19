@@ -119,6 +119,7 @@ impl<T: Transport> Server<T> {
                         terrain_seed: self.sim.seed(),
                         terrain_params: self.sim.config().terrain.clone(),
                         terrain_hash: self.sim.terrain().content_hash(),
+                        config: Box::new(self.sim.config().clone()),
                     },
                 );
             }

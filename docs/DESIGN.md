@@ -116,8 +116,9 @@ and lets obstacles intercept them.
 - Right-click ground to move; right-click enemy to attack.
 - `A` + click: attack-move. `S`: stop. `H`: hold position.
 - Control groups `Ctrl+1..9` / `1..9`.
-- Camera: edge-pan and WASD/arrow-pan, scroll to zoom, middle-drag or `Q/E`
-  to rotate (to be decided: AoE uses a fixed camera angle, and we may lock it).
+- Camera: edge-pan and arrow-key pan (letters are orders, so no WASD),
+  scroll to zoom, middle-drag or `Q/E` to rotate (to be decided: AoE uses a
+  fixed camera angle, and we may lock it).
 - Formations: deferred. Group moves preserve relative offsets.
 
 ## Decisions (from the M2 plan, revisit after playtesting)

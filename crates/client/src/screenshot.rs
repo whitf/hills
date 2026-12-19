@@ -10,7 +10,6 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use glam::Vec2;
 use hills_server::{LocalTransport, OFFLINE_SEATS, Server, ServerConfig};
-use hills_sim::Command;
 
 use crate::camera::Projector;
 use crate::game::Game;
@@ -43,25 +42,8 @@ pub fn run(args: &ScreenshotArgs) -> Result<()> {
     let mut game = Game::connect(conns, || server.tick())?;
     sync_view(&mut game);
 
-    // Opening orders: both armies advance toward the middle.
-    let center = game.terrain.center();
-    for (seat, dx) in [(0, -28.0), (1, 28.0)] {
-        let player = game.conns[seat].player();
-        let units = game
-            .view
-            .units
-            .iter()
-            .filter(|u| u.owner == player)
-            .map(|u| u.id)
-            .collect();
-        game.send_as(
-            seat,
-            Command::Move {
-                units,
-                target: center + Vec2::new(dx, 0.0),
-            },
-        )?;
-    }
+    // Opening orders: both armies attack-move to the middle and fight.
+    game.order_battle()?;
     for _ in 0..args.ticks {
         server.tick();
     }
@@ -124,7 +106,7 @@ fn render(gpu: &Gpu, game: &Game) -> Result<Vec<u8>> {
     let mut renderer = Renderer::new(device, srgb, (WIDTH, HEIGHT), &game.terrain, false);
     let viewport = Vec2::new(WIDTH as f32, HEIGHT as f32);
     let proj = Projector::new(&game.camera, viewport);
-    let (units, overlay) = game.scene(Instant::now());
+    let (units, overlay) = game.scene(Instant::now(), game.camera.eye());
     let scene = Scene {
         view_proj: proj.view_proj,
         camera_pos: game.camera.eye(),

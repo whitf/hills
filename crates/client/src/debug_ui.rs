@@ -1,6 +1,7 @@
 //! The egui debug panel.
 
 use glam::Vec3;
+use hills_sim::{Outcome, SimConfig, Team};
 
 /// Frame rate averaged over half-second windows.
 pub struct FpsCounter {
@@ -69,6 +70,9 @@ pub struct DebugStats {
     pub clock_snaps: u64,
     /// Ground point under the cursor and its slope in degrees.
     pub cursor: Option<(Vec3, f32)>,
+    pub projectiles: usize,
+    /// Speed multiplier for the selection walking over the cursor's ground.
+    pub slope_mult: Option<f32>,
 }
 
 /// Settings the panel can change.
@@ -78,6 +82,7 @@ pub struct DebugToggles<'a> {
     pub wireframe_supported: bool,
     pub seat: &'a mut usize,
     pub seats: usize,
+    pub tuning: &'a mut bool,
 }
 
 pub fn show(ctx: &egui::Context, stats: &DebugStats, toggles: DebugToggles) {
@@ -90,7 +95,10 @@ pub fn show(ctx: &egui::Context, stats: &DebugStats, toggles: DebugToggles) {
                 stats.fps, stats.frame_ms, stats.viewport.0, stats.viewport.1
             ));
             ui.label(format!("CPU per frame ≤ {:.2} ms", stats.cpu_ms));
-            ui.label(format!("units: {}", stats.units));
+            ui.label(format!(
+                "units: {}   projectiles: {}",
+                stats.units, stats.projectiles
+            ));
             ui.separator();
             match stats.sim_tick {
                 Some(t) => ui.label(format!(
@@ -116,6 +124,9 @@ pub fn show(ctx: &egui::Context, stats: &DebugStats, toggles: DebugToggles) {
                 )),
                 None => ui.label("cursor: off the map"),
             };
+            if let Some(m) = stats.slope_mult {
+                ui.label(format!("selection speed toward cursor: ×{m:.2}"));
+            }
             ui.separator();
             ui.checkbox(toggles.contours, "contour lines");
             ui.add_enabled(
@@ -129,5 +140,145 @@ pub fn show(ctx: &egui::Context, stats: &DebugStats, toggles: DebugToggles) {
                     ui.radio_value(toggles.seat, s, name);
                 }
             });
+            ui.checkbox(toggles.tuning, "tuning window (F2)");
         });
+}
+
+/// The live tuning window. Edits a copy of the config; "Apply" hands it
+/// back to be sent to the server.
+pub struct TuningPanel {
+    pub open: bool,
+    edit: SimConfig,
+    error: Option<String>,
+}
+
+impl TuningPanel {
+    pub fn new(config: &SimConfig) -> Self {
+        Self {
+            open: false,
+            edit: config.clone(),
+            error: None,
+        }
+    }
+
+    /// Shows the window. Returns a validated config when "Apply" is
+    /// pressed. `current` is the config in force.
+    pub fn show(&mut self, ctx: &egui::Context, current: &SimConfig) -> Option<SimConfig> {
+        let mut applied = None;
+        let mut open = self.open;
+        egui::Window::new("Tuning")
+            .open(&mut open)
+            .default_pos([12.0, 420.0])
+            .resizable(false)
+            .show(ctx, |ui| {
+                let e = &mut self.edit;
+                let row = |ui: &mut egui::Ui, name: &str, v: &mut f32, lo: f32, hi: f32| {
+                    ui.add(egui::Slider::new(v, lo..=hi).text(name));
+                };
+                ui.strong("Unit");
+                row(ui, "max HP", &mut e.unit.max_hp, 10.0, 500.0);
+                row(ui, "base damage", &mut e.unit.base_damage, 0.0, 100.0);
+                row(ui, "attack range (m)", &mut e.unit.attack_range, 2.0, 60.0);
+                row(ui, "cooldown (s)", &mut e.unit.attack_cooldown, 0.1, 5.0);
+                row(ui, "move speed (m/s)", &mut e.unit.move_speed, 0.5, 20.0);
+                row(
+                    ui,
+                    "projectile speed (m/s)",
+                    &mut e.unit.projectile_speed,
+                    5.0,
+                    100.0,
+                );
+                row(ui, "radius (m)", &mut e.unit.radius, 0.2, 2.0);
+                ui.strong("Slope");
+                row(ui, "uphill penalty", &mut e.slope.uphill_penalty, 0.0, 5.0);
+                row(ui, "downhill bonus", &mut e.slope.downhill_bonus, 0.0, 3.0);
+                row(ui, "min speed ×", &mut e.slope.min_speed_mult, 0.05, 1.0);
+                row(ui, "max speed ×", &mut e.slope.max_speed_mult, 1.0, 3.0);
+                ui.strong("Combat");
+                row(ui, "hit slack (m)", &mut e.combat.hit_slack, 0.0, 3.0);
+                row(
+                    ui,
+                    "full bonus height (m)",
+                    &mut e.combat.full_bonus_height,
+                    0.5,
+                    20.0,
+                );
+                row(
+                    ui,
+                    "max elevation bonus",
+                    &mut e.combat.max_elevation_bonus,
+                    0.0,
+                    0.9,
+                );
+                row(
+                    ui,
+                    "muzzle height (m)",
+                    &mut e.combat.muzzle_height,
+                    0.0,
+                    3.0,
+                );
+                row(ui, "aim height (m)", &mut e.combat.aim_height, 0.0, 3.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Apply").clicked() {
+                        match self.edit.validate() {
+                            Ok(()) => {
+                                self.error = None;
+                                applied = Some(self.edit.clone());
+                            }
+                            Err(msg) => self.error = Some(msg),
+                        }
+                    }
+                    if ui.button("Revert").clicked() {
+                        self.edit = current.clone();
+                        self.error = None;
+                    }
+                    if ui.button("Defaults").clicked() {
+                        self.edit = SimConfig {
+                            terrain: current.terrain.clone(),
+                            ..SimConfig::default()
+                        };
+                        self.error = None;
+                    }
+                });
+                if self.edit != *current {
+                    ui.label("(unapplied changes)");
+                }
+                if let Some(msg) = &self.error {
+                    ui.colored_label(egui::Color32::LIGHT_RED, msg);
+                }
+            });
+        self.open = open;
+        applied
+    }
+}
+
+/// The match-over banner. Returns `true` when "Restart" is clicked.
+pub fn match_over(ctx: &egui::Context, outcome: Outcome, me: Option<Team>) -> bool {
+    let text = match outcome {
+        Outcome::Ongoing => return false,
+        Outcome::Draw => "Draw".to_string(),
+        Outcome::Won(team) => {
+            let name = match team {
+                Team::A => "Blue",
+                Team::B => "Red",
+            };
+            let you = if me == Some(team) {
+                "you win"
+            } else {
+                "you lose"
+            };
+            format!("{name} wins ({you})")
+        }
+    };
+    let mut restart = false;
+    egui::Window::new("Match over")
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 40.0])
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.heading(text);
+            restart = ui.button("Restart").clicked();
+        });
+    restart
 }

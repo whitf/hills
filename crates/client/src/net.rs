@@ -10,9 +10,11 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use hills_proto::Snapshot;
-use hills_sim::{PlayerId, TICK_HZ, UnitId, unit::wrap_angle};
+use hills_sim::{
+    Event, OrderKind, Outcome, PlayerId, ProjectileId, TICK_HZ, UnitId, unit::wrap_angle,
+};
 
 #[derive(Clone, Debug)]
 pub struct ClockParams {
@@ -44,14 +46,43 @@ pub struct ViewUnit {
     pub owner: PlayerId,
     pub pos: Vec2,
     pub facing: f32,
+    pub hp: f32,
+    pub order: OrderKind,
+}
+
+/// One projectile at render time, on the sim's straight flight line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewProjectile {
+    pub id: ProjectileId,
+    pub owner: PlayerId,
+    pub pos: Vec3,
+    pub aim: Vec3,
 }
 
 /// The interpolated world at one render time.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct View {
     pub units: Vec<ViewUnit>,
+    pub projectiles: Vec<ViewProjectile>,
+    pub outcome: Outcome,
+    /// Events whose tick render time passed since the previous
+    /// [`SnapshotBuffer::sample`], oldest first. Each event is handed out
+    /// once.
+    pub events: Vec<Event>,
     /// Server time (seconds) this view shows.
     pub server_time: f64,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            units: Vec::new(),
+            projectiles: Vec::new(),
+            outcome: Outcome::Ongoing,
+            events: Vec::new(),
+            server_time: 0.0,
+        }
+    }
 }
 
 pub struct SnapshotBuffer {
@@ -66,6 +97,8 @@ pub struct SnapshotBuffer {
     /// except when the clock snaps.
     last_render_time: f64,
     in_underrun: bool,
+    /// The newest tick whose events were handed out.
+    events_through: Option<u32>,
     /// Times the render time ran past the newest snapshot.
     pub underruns: u64,
     /// Times the clock offset snapped.
@@ -85,6 +118,7 @@ impl SnapshotBuffer {
             offset: 0.0,
             last_render_time: f64::NEG_INFINITY,
             in_underrun: false,
+            events_through: None,
             underruns: 0,
             snaps: 0,
         }
@@ -150,57 +184,75 @@ impl SnapshotBuffer {
         Duration::from_secs_f64((latest - self.render_time(now)).max(0.0))
     }
 
-    /// The interpolated world at local time `now`.
+    /// The interpolated world at local time `now`, with the events that
+    /// render time has passed since the last call.
     pub fn sample(&mut self, now: Instant) -> View {
         let (Some(oldest), Some(newest)) = (self.snapshots.front(), self.snapshots.back()) else {
             return View::default();
         };
         let t = self.render_time(now).max(self.last_render_time);
         self.last_render_time = t;
+        let (oldest_t, newest_t) = (server_time(oldest.tick), server_time(newest.tick));
 
-        if t >= server_time(newest.tick) {
+        let mut view = if t >= newest_t {
             // Underrun: hold the newest state, don't extrapolate.
-            if t > server_time(newest.tick) && !self.in_underrun {
+            if t > newest_t && !self.in_underrun {
                 self.underruns += 1;
             }
-            self.in_underrun = t > server_time(newest.tick);
-            return view_of(newest, server_time(newest.tick));
+            self.in_underrun = t > newest_t;
+            view_of(newest, newest_t)
+        } else if t <= oldest_t {
+            self.in_underrun = false;
+            view_of(oldest, oldest_t)
+        } else {
+            self.in_underrun = false;
+            // First snapshot newer than t; the one before it is at or before t.
+            let i = self.snapshots.partition_point(|s| server_time(s.tick) <= t);
+            let (a, b) = (&self.snapshots[i - 1], &self.snapshots[i]);
+            let (ta, tb) = (server_time(a.tick), server_time(b.tick));
+            interpolate(a, b, ((t - ta) / (tb - ta)) as f32, t)
+        };
+
+        // Events of every snapshot at or before render time, once each.
+        let through = self.events_through;
+        let mut newest_passed = through;
+        for s in &self.snapshots {
+            if server_time(s.tick) > t {
+                break;
+            }
+            if through.is_none_or(|e| s.tick > e) {
+                view.events.extend_from_slice(&s.events);
+                newest_passed = Some(s.tick);
+            }
         }
-        self.in_underrun = false;
-        if t <= server_time(oldest.tick) {
-            return view_of(oldest, server_time(oldest.tick));
-        }
-        // First snapshot newer than t; the one before it is at or before t.
-        let i = self.snapshots.partition_point(|s| server_time(s.tick) <= t);
-        let (a, b) = (&self.snapshots[i - 1], &self.snapshots[i]);
-        let (ta, tb) = (server_time(a.tick), server_time(b.tick));
-        let f = ((t - ta) / (tb - ta)) as f32;
-        let units = a
-            .units
-            .iter()
-            .map(|ua| match b.units.iter().find(|ub| ub.id == ua.id) {
-                Some(ub) => ViewUnit {
-                    id: ua.id,
-                    owner: ua.owner,
-                    pos: ua.pos.lerp(ub.pos, f),
-                    facing: lerp_angle(ua.facing, ub.facing, f),
-                },
-                None => ViewUnit {
-                    id: ua.id,
-                    owner: ua.owner,
-                    pos: ua.pos,
-                    facing: ua.facing,
-                },
-            })
-            .collect();
-        View {
-            units,
-            server_time: t,
-        }
+        self.events_through = newest_passed;
+        view
     }
 }
 
-/// The un-interpolated view of one snapshot.
+/// The world between snapshots `a` and `b`, a fraction `f` of the way.
+/// Units and projectiles that are gone in `b` stay where `a` had them.
+fn interpolate(a: &Snapshot, b: &Snapshot, f: f32, server_time: f64) -> View {
+    let mut view = view_of(a, server_time);
+    for u in &mut view.units {
+        if let Some(ub) = b.units.iter().find(|ub| ub.id == u.id) {
+            u.pos = u.pos.lerp(ub.pos, f);
+            u.facing = lerp_angle(u.facing, ub.facing, f);
+        }
+    }
+    for p in &mut view.projectiles {
+        // A projectile gone in `b` landed on its aim point.
+        let next = b
+            .projectiles
+            .iter()
+            .find(|pb| pb.id == p.id)
+            .map_or(p.aim, |pb| pb.pos);
+        p.pos = p.pos.lerp(next, f);
+    }
+    view
+}
+
+/// The un-interpolated view of one snapshot, without events.
 pub fn view_of(s: &Snapshot, server_time: f64) -> View {
     View {
         units: s
@@ -211,8 +263,22 @@ pub fn view_of(s: &Snapshot, server_time: f64) -> View {
                 owner: u.owner,
                 pos: u.pos,
                 facing: u.facing,
+                hp: u.hp,
+                order: u.order,
             })
             .collect(),
+        projectiles: s
+            .projectiles
+            .iter()
+            .map(|p| ViewProjectile {
+                id: p.id,
+                owner: p.owner,
+                pos: p.pos,
+                aim: p.aim,
+            })
+            .collect(),
+        outcome: s.outcome,
+        events: Vec::new(),
         server_time,
     }
 }
@@ -356,5 +422,66 @@ mod tests {
         buf.push(snap(2, 0.0, b), t0 + ms(100.0));
         let v = buf.sample(t0 + ms(125.0));
         assert!((v.units[0].facing.abs() - PI).abs() < 1e-4);
+    }
+
+    fn died(tick: u32) -> Event {
+        Event::Died {
+            unit: UnitId::new(tick, 0),
+        }
+    }
+
+    #[test]
+    fn events_are_handed_out_once_when_render_time_passes_them() {
+        let t0 = Instant::now();
+        let mut buf = SnapshotBuffer::new(ClockParams::default());
+        for tick in 0..10 {
+            let mut s = snap(tick, 0.0, 0.0);
+            s.events.push(died(tick));
+            buf.push(s, t0 + ms(50.0 * tick as f64));
+        }
+        // Render tick 7.5: events of ticks 0..=7, in order.
+        let v = buf.sample(t0 + ms(475.0));
+        assert_eq!(v.events, (0..=7).map(died).collect::<Vec<_>>());
+        // Same render time again: nothing new.
+        assert!(buf.sample(t0 + ms(475.0)).events.is_empty());
+        // Past tick 9 (underrun): the rest.
+        let v = buf.sample(t0 + ms(2000.0));
+        assert_eq!(v.events, vec![died(8), died(9)]);
+
+        // A clock snap moves render time backward; nothing repeats.
+        let mut s = snap(10, 0.0, 0.0);
+        s.events.push(died(10));
+        buf.push(s, t0 + ms(5000.0));
+        assert_eq!(buf.snaps, 2);
+        let v = buf.sample(t0 + ms(5000.0));
+        assert!(v.events.is_empty(), "{:?}", v.events);
+        assert_eq!(buf.sample(t0 + ms(5200.0)).events, vec![died(10)]);
+    }
+
+    #[test]
+    fn projectiles_interpolate_and_land_on_their_aim() {
+        use hills_proto::ProjectileSnapshot;
+        let shot = |pos: Vec3| ProjectileSnapshot {
+            id: ProjectileId(1),
+            owner: PlayerId(0),
+            pos,
+            aim: Vec3::new(10.0, 0.0, 0.0),
+        };
+        let t0 = Instant::now();
+        let mut buf = SnapshotBuffer::new(ClockParams::default());
+        let mut a = snap(0, 0.0, 0.0);
+        a.projectiles.push(shot(Vec3::new(6.0, 0.0, 0.0)));
+        let mut b = snap(1, 0.0, 0.0);
+        b.projectiles.push(shot(Vec3::new(8.0, 0.0, 0.0)));
+        let c = snap(2, 0.0, 0.0); // landed
+        buf.push(a, t0);
+        buf.push(b, t0 + ms(50.0));
+        buf.push(c, t0 + ms(100.0));
+        let v = buf.sample(t0 + ms(125.0)); // tick 0.5
+        assert!((v.projectiles[0].pos.x - 7.0).abs() < 1e-4);
+        let v = buf.sample(t0 + ms(175.0)); // tick 1.5: halfway to the aim
+        assert!((v.projectiles[0].pos.x - 9.0).abs() < 1e-4);
+        let v = buf.sample(t0 + ms(300.0));
+        assert!(v.projectiles.is_empty());
     }
 }
