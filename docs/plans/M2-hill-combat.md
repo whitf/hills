@@ -1,7 +1,7 @@
 # M2 — Hill mechanics & combat
 
-**Branch:** `m2-hill-combat` (planning) · **Status:** draft, decisions
-pending sign-off
+**Branch:** `m2-hill-combat` (planning) · **Status:** decisions agreed;
+M2a in progress
 
 M2 ships in two parts, the same way as M1:
 
@@ -70,11 +70,10 @@ Elevation affecting range (DESIGN.md candidate 3) and line of sight
 (candidate 4). Obstacles, pathfinding and the AI opponent (M3). Control
 groups, double-click select-all-of-type and audio (M5). Camera rotation.
 
-## Decisions — need sign-off
+## Decisions (agreed for now)
 
-These settle the DESIGN.md open questions for M2. Each is a proposal with a
-reason; anything struck down changes only the phase that names it. Once
-agreed, copy the answers into DESIGN.md.
+These settle the DESIGN.md open questions for M2. Agreed 2026-12-19 "for
+now": revisit after playtesting. DESIGN.md records the answers.
 
 1. **Range is 2D** (ground-plane distance). Simpler, readable from the top
    down, and DESIGN.md already leans this way. Range from elevation stays a

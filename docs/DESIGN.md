@@ -120,10 +120,15 @@ and lets obstacles intercept them.
   to rotate (to be decided: AoE uses a fixed camera angle, and we may lock it).
 - Formations: deferred. Group moves preserve relative offsets.
 
-## Open questions
+## Decisions (from the M2 plan, revisit after playtesting)
 
-- Is range measured in 2D or 3D? (2D is simpler and more readable.)
-- Do units auto-acquire targets when idle, and at what radius?
-- Do we need projectile overkill prevention (several units firing at an
-  almost-dead target)? AoE2 doesn't have it, and managing it is a skill.
-- Fixed or rotatable camera?
+- **Range is 2D**, measured on the ground plane.
+- **Units auto-acquire** the nearest enemy within attack range when idle or
+  holding. Idle units don't chase; attack-moving units fight, then carry on.
+  A unit ordered to attack a specific enemy chases it.
+- **No overkill prevention.** Spreading fire is a player skill.
+- **Projectiles aim at the target's position at launch, with no lead.** They
+  hit only if the target is still close to that point on arrival, so shots
+  can be dodged. The elevation bonus is fixed at launch.
+- **Firing is instant once stopped** (no wind-up yet).
+- **Camera is fixed** (no rotation) for now.
