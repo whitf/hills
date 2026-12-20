@@ -27,6 +27,7 @@ egui-winit.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true
 image.workspace = true
+gltf.workspace = true
 
 [lints]
 workspace = true

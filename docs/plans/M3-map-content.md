@@ -367,12 +367,18 @@ progress every 10 s, for tuning.*
 
 ### Phase 9 — glTF and instancing
 
-- [ ] `render/mesh.rs`: load `.glb` (positions, normals, vertex colors;
-  one primitive per mesh is enough), one instance buffer per mesh, a
-  shared lit shader. A material named `team` takes the instance's team
-  color.
-- [ ] Assets load from `assets/models/` next to the workspace; missing
-  files fall back to the M1 placeholder shapes with a warning.
+- [x] `render/mesh.rs`: load `.glb` with `gltf` 1.4 (no `import` feature:
+  one file, no textures), one instance buffer per mesh kind, a shared lit
+  shader. A material named `team` takes the instance's team color.
+  *Changes: every primitive of every node is merged into one triangle
+  list, with node transforms applied; color is the material's base color
+  times `COLOR_0` if present (materials export from Blender more reliably
+  than vertex colors). Feature models are built to a fixed footprint and
+  instances scale them to the sim shape, so normals use the inverse
+  transpose.*
+- [x] Assets load from `$HILLS_ASSETS`, `./assets`, or the workspace's
+  `assets/`; missing files fall back to placeholder shapes (the M1 cone
+  for units) with a warning.
 
 ### Phase 10 — the models
 

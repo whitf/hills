@@ -13,7 +13,7 @@ use hills_sim::{Command, Event, Map, PlayerId, ProjectileId, SimConfig, Team, Un
 use crate::camera::{CameraParams, Projector, RtsCamera};
 use crate::net::{ClockParams, SnapshotBuffer, View, ViewUnit};
 use crate::picking::{self, PickParams};
-use crate::render::{OverlayVertex, UnitInstance, overlay};
+use crate::render::{MeshInstance, OverlayVertex, overlay};
 use crate::selection::{ScreenRect, Selection};
 
 /// Linear RGB team colors.
@@ -476,26 +476,36 @@ impl Game {
 
     /// Unit instances and overlay geometry for the current view, with
     /// camera-facing pieces turned toward `eye`.
-    pub fn scene(&self, now: Instant, eye: Vec3) -> (Vec<UnitInstance>, Vec<OverlayVertex>) {
+    pub fn scene(&self, now: Instant, eye: Vec3) -> (Vec<MeshInstance>, Vec<OverlayVertex>) {
         let mut units = Vec::with_capacity(self.view.units.len() + self.dying.len());
         for u in &self.view.units {
-            let mut color = team_color(u.owner);
-            if let Some(&(_, born)) = self.flashes.iter().rev().find(|(id, _)| *id == u.id) {
-                let k = 0.7 * (1.0 - age(now, born, HIT_FLASH)).clamp(0.0, 1.0);
-                color = color.map(|c| c + (1.0 - c) * k);
-            }
-            units.push(UnitInstance::new(
+            // A fresh hit flashes the unit brighter.
+            let flash = self
+                .flashes
+                .iter()
+                .rev()
+                .find(|(id, _)| *id == u.id)
+                .map_or(0.0, |&(_, born)| {
+                    0.7 * (1.0 - age(now, born, HIT_FLASH)).clamp(0.0, 1.0)
+                });
+            let color = team_color(u.owner).map(|c| c + (1.0 - c) * flash);
+            units.push(MeshInstance::unit(
                 self.map.terrain().surface_point(u.pos),
                 u.facing,
                 color,
+                1.0 + flash,
             ));
         }
         for d in &self.dying {
             let a = age(now, d.born, DEATH_FADE).clamp(0.0, 1.0);
             let ground =
                 self.map.terrain().surface_point(d.unit.pos) - Vec3::Y * (DEATH_SINK_M * a);
-            let color = team_color(d.unit.owner).map(|c| c * (1.0 - 0.7 * a));
-            units.push(UnitInstance::new(ground, d.unit.facing, color));
+            units.push(MeshInstance::unit(
+                ground,
+                d.unit.facing,
+                team_color(d.unit.owner),
+                1.0 - 0.7 * a,
+            ));
         }
 
         let mut overlay = Vec::new();

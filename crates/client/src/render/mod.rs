@@ -2,7 +2,7 @@
 //!
 //! The 3D scene renders into a 4× MSAA color target (with a matching 4×
 //! `Depth32Float` depth target) that resolves into the frame's sRGB view.
-//! Passes, in order: terrain → units → overlays. egui is drawn afterwards,
+//! Passes, in order: terrain → meshes (units, features) → overlays. egui is drawn afterwards,
 //! in its own single-sample pass on the resolved image (see
 //! [`crate::app`]), so its renderer needs no MSAA or depth configuration.
 //!
@@ -10,16 +10,16 @@
 //! color); egui writes the non-sRGB view of the same texture, which it
 //! prefers.
 
+pub mod mesh;
 pub mod overlay;
 pub mod terrain;
-pub mod units;
 
 use glam::{Mat4, Vec3};
 use hills_sim::Terrain;
 use wgpu::util::DeviceExt;
 
+pub use mesh::{MeshInstance, MeshKind};
 pub use overlay::OverlayVertex;
-pub use units::UnitInstance;
 
 pub const MSAA_SAMPLES: u32 = 4;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -49,7 +49,7 @@ pub struct Scene<'a> {
     pub camera_pos: Vec3,
     pub contours: bool,
     pub wireframe: bool,
-    pub units: &'a [UnitInstance],
+    pub units: &'a [MeshInstance],
     pub overlay: &'a [OverlayVertex],
 }
 
@@ -220,7 +220,7 @@ pub struct Renderer {
     globals: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
     terrain: terrain::TerrainRenderer,
-    units: units::UnitRenderer,
+    meshes: mesh::MeshRenderer,
     overlay: overlay::OverlayRenderer,
     targets: Targets,
     height_max: f32,
@@ -279,7 +279,7 @@ impl Renderer {
                 terrain,
                 wireframe,
             ),
-            units: units::UnitRenderer::new(device, &pipeline_layout, format),
+            meshes: mesh::MeshRenderer::new(device, &pipeline_layout, format, &mesh::assets_dir()),
             overlay: overlay::OverlayRenderer::new(device, &pipeline_layout, format),
             targets: Targets::new(device, format, size),
             height_max,
@@ -319,7 +319,8 @@ impl Renderer {
             ],
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
-        self.units.prepare(device, queue, scene.units);
+        self.meshes
+            .set_instances(device, queue, MeshKind::Unit, scene.units);
         self.overlay.prepare(device, queue, scene.overlay);
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -348,7 +349,7 @@ impl Renderer {
         });
         pass.set_bind_group(0, &self.globals_bind_group, &[]);
         self.terrain.draw(&mut pass, scene.wireframe);
-        self.units.draw(&mut pass);
+        self.meshes.draw(&mut pass);
         self.overlay.draw(&mut pass);
     }
 }
