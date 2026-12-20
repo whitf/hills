@@ -13,3 +13,16 @@ branch before work starts.
 | M4 | Networking | `renet` transport, snapshot encoding, interpolation, host/join/dedicated, connection UI. |
 | M5 | Deathmatch, complete | Match flow (lobby → countdown → fight → result), HUD, control groups, audio, polish. |
 | Later | | More modes, fog of war, replays, ranked/matchmaking. |
+
+## Todo (not yet in a milestone)
+
+- Group hotkeys for the selected units:
+  - **Split** the group (for example into halves, to flank or cover two
+    approaches).
+  - **Regroup**: bring scattered units back together into one tight group.
+  - **Firing arc**: spread the group into an arc facing a point, so more
+    units have the enemy in range at once.
+
+  These need new `Command`s (validated by the sim like the others) and
+  keys that don't clash with `A`/`S`/`H`. Fits with formations (deferred
+  in DESIGN.md) and M5's control groups.
