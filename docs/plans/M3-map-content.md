@@ -382,15 +382,23 @@ progress every 10 s, for tuning.*
 
 ### Phase 10 — the models
 
-- [ ] Per decision 6: `assets/src/*.py` and exported `.glb` for the unit,
-  two trees, a ruin wall piece and two buildings. Low-poly, flat-shaded,
-  vertex-colored, sized in meters to the sim's shapes.
-- [ ] `assets/README.md`: how to rebuild them.
+- [x] Per decision 6: `assets/src/*.py` and exported `.glb` for the unit
+  (an archer), two trees (conifer, broadleaf), a ruin wall piece and two
+  buildings (house, tower). Low-poly, flat-shaded, sized in meters to the
+  sim's shapes. *Colors are per material, not per vertex (see phase 9).
+  `assets/build.sh` rebuilds them; a test loads the committed files and
+  checks size, footprint, centering and the unit's team faces.*
+- [x] `assets/README.md`: how to rebuild them.
 
 ### Phase 11 — features, water and shadows
 
-- [ ] Features draw from the client's rebuilt `MapLayout`, tilted to the
-  terrain for small features and level for buildings.
+- [x] Features draw from the client's rebuilt map
+  (`render/features.rs`), scaled from the model's footprint to the sim
+  shape. *Change: everything stands upright (tilted trees and walls
+  looked wrong); a feature sits at the lowest ground under its footprint,
+  so its uphill side is buried instead of its downhill side floating.
+  Tree kind and turn come from a hash of the position that is the same
+  for a tree and its mirror image.*
 - [ ] Water: one plane at `water_level`, alpha-blended, darker where
   deep (depth from the heightmap in the shader).
 - [ ] Shadow map: one directional light, fitted to the map, sampled by

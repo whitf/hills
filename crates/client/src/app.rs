@@ -214,7 +214,8 @@ impl Running {
             &gpu.device,
             scene_format,
             (surface_config.width, surface_config.height),
-            game.map.terrain(),
+            &gpu.queue,
+            &game.map,
             gpu.wireframe,
         );
         let tuning = TuningPanel::new(&game.config);

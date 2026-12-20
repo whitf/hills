@@ -60,7 +60,6 @@ impl MeshInstance {
     }
 
     /// A feature with an arbitrary model matrix and no team color.
-    #[allow(dead_code)] // Used when features are drawn (phase 11).
     pub fn feature(model: Mat4) -> Self {
         Self {
             model: model.to_cols_array_2d(),
@@ -129,7 +128,7 @@ pub struct MeshData {
 
 impl MeshData {
     /// Axis-aligned bounds `(min, max)`.
-    #[allow(dead_code)] // Used by tests and feature placement (phase 11).
+    #[cfg(test)]
     pub fn bounds(&self) -> (Vec3, Vec3) {
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
@@ -574,6 +573,66 @@ pub(crate) mod tests {
             }
             for v in &mesh.vertices {
                 assert!((Vec3::from(v.normal).length() - 1.0).abs() < 1e-4);
+            }
+        }
+    }
+
+    /// The committed models (done-when M3c.2): they load, stand on the
+    /// ground, are centered, and match the footprint the sim blocks.
+    #[test]
+    fn committed_models_match_their_footprints() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models");
+        for kind in MeshKind::ALL {
+            let path = dir.join(kind.file_name());
+            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let mesh = MeshData::from_glb(&bytes).unwrap_or_else(|e| panic!("{kind:?}: {e:#}"));
+            let (min, max) = mesh.bounds();
+            let size = max - min;
+            let fp = kind.footprint();
+            assert!(min.y.abs() < 0.01, "{kind:?} doesn't stand on y = 0: {min}");
+            assert!(mesh.vertices.len() < 6000, "{kind:?} isn't low-poly");
+            for v in &mesh.vertices {
+                assert!(
+                    (Vec3::from(v.normal).length() - 1.0).abs() < 1e-3,
+                    "{kind:?}"
+                );
+            }
+            let team = mesh.vertices.iter().any(|v| v.color[3] == 1.0);
+            match kind {
+                MeshKind::Unit => {
+                    assert!(team, "the unit has no team-colored faces");
+                    // About the sim's 0.6 m radius, a person's height, and
+                    // longer toward +X (the bow) than behind.
+                    assert!(size.z <= 2.0 * 0.6 + 0.2, "unit is {} m wide", size.z);
+                    assert!((1.6..=2.4).contains(&size.y), "unit is {} m tall", size.y);
+                    assert!(max.x > -min.x, "the unit should point along +X");
+                }
+                MeshKind::TreeA | MeshKind::TreeB => {
+                    assert!(!team);
+                    // The canopy may overhang the 1 m blocking circle, but
+                    // not by more than its radius again.
+                    let reach = min.x.abs().max(max.x).max(min.z.abs()).max(max.z);
+                    assert!((1.0..=2.0).contains(&reach), "{kind:?} reaches {reach} m");
+                    assert!(
+                        (4.0..=8.0).contains(&size.y),
+                        "{kind:?} is {} m tall",
+                        size.y
+                    );
+                }
+                MeshKind::RuinWall | MeshKind::House | MeshKind::Tower => {
+                    assert!(!team);
+                    assert!(
+                        (size.x - fp.x).abs() < 0.02,
+                        "{kind:?} is {} m long",
+                        size.x
+                    );
+                    assert!(
+                        (size.z - fp.y).abs() < 0.02,
+                        "{kind:?} is {} m deep",
+                        size.z
+                    );
+                    assert!((min.x + max.x).abs() < 0.02 && (min.z + max.z).abs() < 0.02);
+                }
             }
         }
     }

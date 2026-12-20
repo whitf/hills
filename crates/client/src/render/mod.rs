@@ -10,12 +10,13 @@
 //! color); egui writes the non-sRGB view of the same texture, which it
 //! prefers.
 
+pub mod features;
 pub mod mesh;
 pub mod overlay;
 pub mod terrain;
 
 use glam::{Mat4, Vec3};
-use hills_sim::Terrain;
+use hills_sim::Map;
 use wgpu::util::DeviceExt;
 
 pub use mesh::{MeshInstance, MeshKind};
@@ -233,9 +234,11 @@ impl Renderer {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         size: (u32, u32),
-        terrain: &Terrain,
+        queue: &wgpu::Queue,
+        map: &Map,
         wireframe: bool,
     ) -> Self {
+        let terrain = map.terrain();
         let globals = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("globals"),
             contents: bytemuck::bytes_of(&Globals::zeroed()),
@@ -268,6 +271,14 @@ impl Renderer {
             immediate_size: 0,
         });
         let height_max = terrain.heights().iter().copied().fold(0.0, f32::max);
+        let mut meshes =
+            mesh::MeshRenderer::new(device, &pipeline_layout, format, &mesh::assets_dir());
+        // Features never move: upload their instances once.
+        for (kind, instances) in MeshKind::ALL.into_iter().zip(features::instances(map)) {
+            if kind != MeshKind::Unit {
+                meshes.set_instances(device, queue, kind, &instances);
+            }
+        }
         Self {
             format,
             globals,
@@ -279,7 +290,7 @@ impl Renderer {
                 terrain,
                 wireframe,
             ),
-            meshes: mesh::MeshRenderer::new(device, &pipeline_layout, format, &mesh::assets_dir()),
+            meshes,
             overlay: overlay::OverlayRenderer::new(device, &pipeline_layout, format),
             targets: Targets::new(device, format, size),
             height_max,
