@@ -15,6 +15,7 @@
 crates/
   sim/     hills-sim     Pure game rules. No rendering, networking, threads, clocks.
   proto/   hills-proto   Message types (commands, snapshots, lobby) + encoding.
+  ai/      hills-ai      Computer opponent: reads the sim, returns player commands.
   server/  hills-server  lib: tick loop, command validation, snapshotting.
                          bin: headless dedicated server.
   client/  hills-client  bin `hills`: window, renderer, input, UI, interpolation.
@@ -27,13 +28,17 @@ docs/                    design, architecture, roadmap, milestone plans
 
 ```
 client ──► server ──► sim
-   │          │
+   │          │  └──► ai ──► sim (read-only)
    └──► proto ◄┘        proto may depend on sim for plain data types (ids, enums)
    └──► sim (read-only: constants, terrain height/slope queries)
 ```
 
 - `sim` depends on no other workspace crate and no I/O, windowing or GPU
   crates. Allowed: `glam`, `serde`, a seeded RNG, `pathfinding`.
+- `ai` reads `&Sim` and returns `Command`s; the server applies them with the
+  same validation as a client's. AI seats run in the server (the embedded
+  one too), never in the client. All AIs think about the same state before
+  any of their commands apply, so mirrored AI battles stay exact mirrors.
 - The client **never** mutates simulation state. It uses `sim` only for
   shared constants and terrain lookups (for example, picking on the
   heightmap).

@@ -974,6 +974,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
+name = "hills-ai"
+version = "0.1.0"
+dependencies = [
+ "hills-sim",
+ "rand 0.10.5",
+ "rand_chacha",
+]
+
+[[package]]
 name = "hills-client"
 version = "0.1.0"
 dependencies = [
@@ -1009,6 +1018,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "env_logger",
+ "hills-ai",
  "hills-proto",
  "hills-sim",
  "log",

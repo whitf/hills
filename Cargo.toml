@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sim", "crates/proto", "crates/server", "crates/client"]
+members = ["crates/sim", "crates/proto", "crates/ai", "crates/server", "crates/client"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,7 @@ publish = false
 [workspace.dependencies]
 hills-sim = { path = "crates/sim" }
 hills-proto = { path = "crates/proto" }
+hills-ai = { path = "crates/ai" }
 hills-server = { path = "crates/server" }
 
 glam = { version = "0.34", features = ["serde"] }
@@ -50,6 +51,10 @@ opt-level = 2
 # The sim's pathfinding is slow unoptimized (the mirrored-battle test took
 # 24 s). Light optimization keeps it debuggable.
 [profile.dev.package.hills-sim]
+opt-level = 1
+
+# The AI's tests play many full matches.
+[profile.dev.package.hills-ai]
 opt-level = 1
 
 [profile.release]

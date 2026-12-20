@@ -112,6 +112,18 @@ symmetry, so the left and right flanks play differently.)
 Projectiles are simulated objects with travel time. That makes them dodgeable
 and lets obstacles intercept them.
 
+## Computer opponent
+
+Built in M3b (`hills-ai`). It plays with the same commands a player has,
+four times a second, and sees only what's on the board (positions, HP,
+orders, shots in flight). Its plan: gather on high ground on its own side
+that it reaches first, hold there, and attack when it's clearly stronger,
+when the enemy comes close without being below it, or after 30 s. Each
+unit shoots the weakest standing enemy in range that the shots already in
+the air won't kill; badly hurt units step back behind the group while the
+rest can cover them. Its thresholds are in `AiConfig`; results are in the
+M3 plan.
+
 ## Controls (RTS standard)
 
 - Left-click / drag-box to select; shift to add; double-click to select all

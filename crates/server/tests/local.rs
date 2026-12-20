@@ -245,3 +245,71 @@ fn invalid_tuning_is_rejected() {
     server.tick();
     assert_eq!(server.sim().config().unit.move_speed, 6.0);
 }
+
+#[test]
+fn ai_seat_plays_and_cannot_be_joined() {
+    use hills_server::{AiConfig, Seat};
+    use hills_sim::Outcome;
+
+    let (transport, conns) = LocalTransport::new(&[PlayerId(0), PlayerId(1)]);
+    let config = ServerConfig {
+        seed: 4,
+        seats: [Seat::Human, Seat::Ai(AiConfig::default())],
+        ..ServerConfig::default()
+    };
+    let mut server = Server::new(config, transport);
+
+    // The AI's seat refuses a client: no Welcome, no snapshots.
+    hello(&conns[1]);
+    hello(&conns[0]);
+    server.tick();
+    assert!(drain(&conns[1]).is_empty());
+    assert!(matches!(drain(&conns[0])[0], ServerMsg::Welcome { .. }));
+
+    // The human does nothing; the AI walks out and wins.
+    let start: Vec<Vec2> = team_positions(&server, Team::B);
+    for _ in 0..6000 {
+        server.tick();
+        if server.sim().outcome() != Outcome::Ongoing {
+            break;
+        }
+    }
+    assert_ne!(team_positions(&server, Team::B), start);
+    assert_eq!(server.sim().outcome(), Outcome::Won(Team::B));
+}
+
+#[test]
+fn restart_resets_the_ai() {
+    use hills_server::{AiConfig, Seat};
+
+    let (transport, conns) = LocalTransport::new(&[PlayerId(0)]);
+    let config = ServerConfig {
+        seed: 4,
+        allow_debug: true,
+        seats: [Seat::Human, Seat::Ai(AiConfig::default())],
+        ..ServerConfig::default()
+    };
+    let mut server = Server::new(config, transport);
+    hello(&conns[0]);
+    for _ in 0..100 {
+        server.tick();
+    }
+    let first_run = team_positions(&server, Team::B);
+    conns[0].send(ClientMsg::DebugRestart).unwrap();
+    server.tick();
+    for _ in 0..99 {
+        server.tick();
+    }
+    // A fresh AI replays the same opening from the restart.
+    assert_eq!(team_positions(&server, Team::B), first_run);
+}
+
+fn team_positions<T: hills_server::Transport>(server: &Server<T>, team: Team) -> Vec<Vec2> {
+    server
+        .sim()
+        .units()
+        .iter()
+        .filter(|u| u.owner == team.player())
+        .map(|u| u.pos)
+        .collect()
+}
