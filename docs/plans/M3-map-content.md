@@ -1,6 +1,6 @@
 # M3 — Map content
 
-**Branch:** `m3-map-content` (planning) · **Status:** M3a and M3b done
+**Branch:** `m3-map-content` (planning) · **Status:** M3a and M3b done; M3c started (`--opponent` flag merged early), phases 9–13 to do
 
 M3 ships in three parts. The first two are headless, like M1a and M2a:
 
