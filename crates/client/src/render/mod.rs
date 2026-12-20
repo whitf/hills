@@ -2,8 +2,9 @@
 //!
 //! The 3D scene renders into a 4× MSAA color target (with a matching 4×
 //! `Depth32Float` depth target) that resolves into the frame's sRGB view.
-//! Passes, in order: terrain → meshes (units, features) → water →
-//! overlays. egui is drawn afterwards,
+//! Before that, the terrain and meshes are drawn into the sun's shadow map
+//! ([`shadow`]). Scene passes, in order: terrain → meshes (units, features)
+//! → water → overlays. egui is drawn afterwards,
 //! in its own single-sample pass on the resolved image (see
 //! [`crate::app`]), so its renderer needs no MSAA or depth configuration.
 //!
@@ -14,6 +15,7 @@
 pub mod features;
 pub mod mesh;
 pub mod overlay;
+pub mod shadow;
 pub mod terrain;
 pub mod water;
 
@@ -41,9 +43,16 @@ pub const CLEAR_COLOR: wgpu::Color = wgpu::Color {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Globals {
     view_proj: [[f32; 4]; 4],
+    light_view_proj: [[f32; 4]; 4],
     light_dir: [f32; 4],
     camera_pos: [f32; 4],
     params: [f32; 4],
+    shadow: [f32; 4],
+}
+
+/// Unit vector toward the sun.
+fn sun_direction() -> Vec3 {
+    Vec3::new(-0.55, 0.6, -0.35).normalize()
 }
 
 /// What to draw this frame.
@@ -52,19 +61,21 @@ pub struct Scene<'a> {
     pub camera_pos: Vec3,
     pub contours: bool,
     pub wireframe: bool,
+    pub shadows: bool,
     pub units: &'a [MeshInstance],
     pub overlay: &'a [OverlayVertex],
 }
 
-/// Builds a WGSL module from `globals.wgsl` plus one shader file.
+/// Builds a WGSL module from `globals.wgsl` plus the given shader files, in
+/// order (the last one names the module).
 macro_rules! shader {
-    ($device:expr, $file:literal) => {
+    ($device:expr, $($file:literal),+) => {
         $device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some($file),
+            label: Some([$($file),+].last().copied().unwrap_or("shader")),
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
                     include_str!("../shaders/globals.wgsl"),
-                    include_str!(concat!("../shaders/", $file))
+                    $(include_str!(concat!("../shaders/", $file))),+
                 )
                 .into(),
             ),
@@ -226,6 +237,9 @@ pub struct Renderer {
     meshes: mesh::MeshRenderer,
     water: water::WaterRenderer,
     overlay: overlay::OverlayRenderer,
+    shadow: shadow::ShadowMap,
+    /// World → sun clip space, and the ground size of a shadow texel.
+    light: (Mat4, f32),
     targets: Targets,
     height_max: f32,
 }
@@ -270,12 +284,14 @@ impl Renderer {
                 resource: globals.as_entire_binding(),
             }],
         });
+        let shadow = shadow::ShadowMap::new(device, &layout);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(shadow.layout())],
             immediate_size: 0,
         });
         let height_max = terrain.heights().iter().copied().fold(0.0, f32::max);
+        let light = shadow::light_view_proj(terrain, height_max, sun_direction());
         let mut meshes =
             mesh::MeshRenderer::new(device, &pipeline_layout, format, &mesh::assets_dir());
         // Features never move: upload their instances once.
@@ -298,6 +314,8 @@ impl Renderer {
             meshes,
             water: water::WaterRenderer::new(device, &pipeline_layout, format, map, deep_depth),
             overlay: overlay::OverlayRenderer::new(device, &pipeline_layout, format),
+            shadow,
+            light,
             targets: Targets::new(device, format, size),
             height_max,
         }
@@ -323,10 +341,10 @@ impl Renderer {
         resolve: &wgpu::TextureView,
         scene: &Scene,
     ) {
-        let light = Vec3::new(-0.55, 0.6, -0.35).normalize();
         let globals = Globals {
             view_proj: scene.view_proj.to_cols_array_2d(),
-            light_dir: light.extend(0.0).to_array(),
+            light_view_proj: self.light.0.to_cols_array_2d(),
+            light_dir: sun_direction().extend(0.0).to_array(),
             camera_pos: scene.camera_pos.extend(1.0).to_array(),
             params: [
                 scene.contours as u32 as f32,
@@ -334,11 +352,26 @@ impl Renderer {
                 CONTOUR_INTERVAL,
                 MAJOR_CONTOUR_EVERY,
             ],
+            shadow: [
+                scene.shadows as u32 as f32,
+                1.0 / shadow::SHADOW_MAP_SIZE as f32,
+                self.light.1,
+                0.0,
+            ],
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.meshes
             .set_instances(device, queue, MeshKind::Unit, scene.units);
         self.overlay.prepare(device, queue, scene.overlay);
+
+        if scene.shadows {
+            self.shadow.draw(
+                encoder,
+                &self.globals_bind_group,
+                &self.terrain,
+                &self.meshes,
+            );
+        }
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene"),
@@ -365,6 +398,7 @@ impl Renderer {
             multiview_mask: None,
         });
         pass.set_bind_group(0, &self.globals_bind_group, &[]);
+        pass.set_bind_group(1, self.shadow.bind_group(), &[]);
         self.terrain.draw(&mut pass, scene.wireframe);
         self.meshes.draw(&mut pass);
         self.water.draw(&mut pass);

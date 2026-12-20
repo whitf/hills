@@ -476,6 +476,7 @@ impl Running {
                 &stats,
                 DebugToggles {
                     contours: &mut game.contours,
+                    shadows: &mut game.shadows,
                     wireframe: &mut game.wireframe,
                     wireframe_supported,
                     seat: &mut seat,
@@ -600,6 +601,7 @@ impl Running {
                 view_proj: proj.view_proj,
                 camera_pos: self.game.camera.eye(),
                 contours: self.game.contours,
+                shadows: self.game.shadows,
                 wireframe: self.game.wireframe,
                 units: &units,
                 overlay: &overlay,

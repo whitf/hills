@@ -47,6 +47,17 @@ fn mesh(terrain: &Terrain) -> (Vec<Vertex>, Vec<u32>) {
     (vertices, indices)
 }
 
+/// The terrain vertex buffer layout (also used by the shadow pass).
+pub(crate) fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &ATTRIBUTES,
+    }
+}
+
 impl TerrainRenderer {
     pub fn new(
         device: &wgpu::Device,
@@ -55,12 +66,8 @@ impl TerrainRenderer {
         terrain: &Terrain,
         wireframe: bool,
     ) -> Self {
-        let module = shader!(device, "terrain.wgsl");
-        let buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-        })];
+        let module = shader!(device, "lit.wgsl", "terrain.wgsl");
+        let buffers = [Some(vertex_layout())];
         let desc = |label, polygon_mode| PipelineDesc {
             label,
             layout,
@@ -103,6 +110,11 @@ impl TerrainRenderer {
             _ => &self.pipeline,
         };
         pass.set_pipeline(pipeline);
+        self.draw_geometry(pass);
+    }
+
+    /// Issues the draw call with whatever pipeline is set.
+    pub fn draw_geometry(&self, pass: &mut wgpu::RenderPass) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..self.index_count, 0, 0..1);

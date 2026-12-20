@@ -110,6 +110,7 @@ pub struct Game {
     shot_starts: HashMap<ProjectileId, (Vec3, u32)>,
     pub picking: PickParams,
     pub contours: bool,
+    pub shadows: bool,
     pub wireframe: bool,
 }
 
@@ -183,6 +184,7 @@ impl Game {
             shot_starts: HashMap::new(),
             picking: PickParams::default(),
             contours: true,
+            shadows: true,
             wireframe: false,
         };
         let now = Instant::now();

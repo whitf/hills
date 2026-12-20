@@ -404,8 +404,13 @@ progress every 10 s, for tuning.*
   passes. Each vertex carries depth over the wading limit
   (`deep_depth`), so the shader draws fords pale and see-through and deep
   water dark and nearly opaque, with a pale shoreline.
-- [ ] Shadow map: one directional light, fitted to the map, sampled by
-  the terrain, mesh and water shaders.
+- [x] Shadow map (`render/shadow.rs`, `shaders/lit.wgsl`): one
+  directional light, a 4096² orthographic depth map fitted to the whole
+  map (about 8 cm of ground per texel), redrawn every frame, sampled with
+  a 3×3 filter by the terrain, mesh and water shaders. *Fitting the whole
+  map instead of the view means shadows can't shimmer as the camera
+  pans. A normal offset in the lookup, plus a small slope bias, avoids
+  striping. The debug panel has a shadows toggle.*
 
 ### Phase 12 — opponent and debug
 

@@ -63,7 +63,7 @@ impl WaterRenderer {
         map: &Map,
         deep_depth: f32,
     ) -> Self {
-        let module = shader!(device, "water.wgsl");
+        let module = shader!(device, "lit.wgsl", "water.wgsl");
         let buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,

@@ -78,6 +78,7 @@ pub struct DebugStats {
 /// Settings the panel can change.
 pub struct DebugToggles<'a> {
     pub contours: &'a mut bool,
+    pub shadows: &'a mut bool,
     pub wireframe: &'a mut bool,
     pub wireframe_supported: bool,
     pub seat: &'a mut usize,
@@ -129,6 +130,7 @@ pub fn show(ctx: &egui::Context, stats: &DebugStats, toggles: DebugToggles) {
             }
             ui.separator();
             ui.checkbox(toggles.contours, "contour lines");
+            ui.checkbox(toggles.shadows, "shadows");
             ui.add_enabled(
                 toggles.wireframe_supported,
                 egui::Checkbox::new(toggles.wireframe, "wireframe terrain"),

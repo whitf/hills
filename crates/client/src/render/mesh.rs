@@ -414,7 +414,7 @@ impl MeshRenderer {
         format: wgpu::TextureFormat,
         assets: &Path,
     ) -> Self {
-        let module = shader!(device, "mesh.wgsl");
+        let module = shader!(device, "lit.wgsl", "mesh.wgsl");
         let pipeline = create_pipeline(
             device,
             PipelineDesc {

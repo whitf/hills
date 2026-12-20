@@ -1,4 +1,4 @@
-// Prepended with globals.wgsl.
+// Prepended with globals.wgsl and lit.wgsl.
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -36,5 +36,5 @@ fn vs_main(
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(lambert(in.color, normalize(in.normal)), 1.0);
+    return vec4<f32>(lit(in.color, normalize(in.normal), in.world), 1.0);
 }

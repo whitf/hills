@@ -119,6 +119,7 @@ fn render(gpu: &Gpu, game: &Game) -> Result<Vec<u8>> {
         view_proj: proj.view_proj,
         camera_pos: game.camera.eye(),
         contours: game.contours,
+        shadows: game.shadows,
         wireframe: false,
         units: &units,
         overlay: &overlay,

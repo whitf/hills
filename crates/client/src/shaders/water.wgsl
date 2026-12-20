@@ -1,4 +1,4 @@
-// Prepended with globals.wgsl.
+// Prepended with globals.wgsl and lit.wgsl.
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -32,5 +32,5 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let foam = 1.0 - smoothstep(0.0, 0.14, in.depth);
     color = mix(color, vec3<f32>(0.75, 0.85, 0.85), foam * 0.6);
     alpha = alpha * smoothstep(0.0, 0.05, in.depth);
-    return vec4<f32>(lambert(color, vec3<f32>(0.0, 1.0, 0.0)), alpha);
+    return vec4<f32>(lit(color, vec3<f32>(0.0, 1.0, 0.0), in.world), alpha);
 }

@@ -1,4 +1,4 @@
-// Prepended with globals.wgsl.
+// Prepended with globals.wgsl and lit.wgsl.
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -38,7 +38,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let steep = smoothstep(0.04, 0.2, 1.0 - n.y);
     albedo = mix(albedo, vec3<f32>(0.45, 0.38, 0.28), steep * 0.6);
 
-    var color = lambert(albedo, n);
+    var color = lit(albedo, n, in.world);
 
     // Computed outside the branch: fwidth needs uniform control flow.
     let v = in.world.y / g.params.z;
