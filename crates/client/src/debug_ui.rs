@@ -139,6 +139,9 @@ pub fn show(ctx: &egui::Context, stats: &DebugStats, toggles: DebugToggles) {
                     let name = if s == 0 { "0 (blue)" } else { "1 (red)" };
                     ui.radio_value(toggles.seat, s, name);
                 }
+                if toggles.seats < 2 {
+                    ui.label("(red: AI)");
+                }
             });
             ui.checkbox(toggles.tuning, "tuning window (F2)");
         });

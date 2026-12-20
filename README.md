@@ -36,14 +36,16 @@ Controls:
 - `A` then left-click: attack-move. `S`: stop. `H`: hold position.
 - Hover over an enemy with units selected to see your damage bonus or
   penalty from height.
-- `F2`: live tuning window. The debug panel can switch you to the red side.
+- `F2`: live tuning window. With `--opponent none`, the debug panel can
+  switch you to the red side.
 
 Status: M3 in progress. Maps now have a river with fords, trees, ruins and
 buildings, and units find slope-aware paths around them; the game doesn't
 draw the features or water yet (M3c). Slope changes speed, height changes
 damage, and the match ends when a side is wiped out. Offline only, against
-an embedded server; red fights back but doesn't move. The AI opponent is
-built and plays in the headless server (`cargo run -p hills-server --
---battle --ai a,b`); the game gets it in M3c.
+an embedded server, against the AI by default (`--opponent none` for the
+old sandbox, where red only shoots what comes into range and the debug
+panel can switch you to it). Watch AI against AI headless with
+`cargo run -p hills-server -- --battle --ai a,b`.
 
 ![A fight](docs/screenshots/m2b-fight.png)

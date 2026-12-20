@@ -6,7 +6,7 @@
 //! queries (height/slope lookups for rendering and picking).
 //!
 //! ```text
-//! hills [--seed N] [--no-vsync] [--battle]
+//! hills [--seed N] [--no-vsync] [--battle] [--opponent ai|none]
 //! hills --screenshot out.png [--seed N] [--ticks N] [--camera x,z,dist] [--select-all]
 //! ```
 
@@ -25,7 +25,7 @@ mod selection;
 use anyhow::{Context, Result, bail};
 use glam::Vec2;
 
-const USAGE: &str = "usage: hills [--seed N] [--no-vsync] [--battle]\n       \
+const USAGE: &str = "usage: hills [--seed N] [--no-vsync] [--battle] [--opponent ai|none]\n       \
      hills --screenshot <out.png> [--seed N] [--ticks N] [--camera x,z,dist] [--select-all]";
 
 /// Default scene for `--screenshot`: 3 s after the opening orders.
@@ -56,6 +56,7 @@ fn main() -> Result<()> {
     let mut select_all = false;
     let mut vsync = true;
     let mut battle = false;
+    let mut opponent = app::Opponent::Ai;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = |name: &str| {
@@ -70,6 +71,13 @@ fn main() -> Result<()> {
             "--select-all" => select_all = true,
             "--no-vsync" => vsync = false,
             "--battle" => battle = true,
+            "--opponent" => {
+                opponent = match value("--opponent")?.as_str() {
+                    "ai" => app::Opponent::Ai,
+                    "none" => app::Opponent::None,
+                    other => bail!("--opponent takes ai or none, not {other:?}\n{USAGE}"),
+                }
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -90,6 +98,7 @@ fn main() -> Result<()> {
             seed,
             vsync,
             battle,
+            opponent,
         }),
     }
 }

@@ -584,3 +584,39 @@ impl Game {
         (units, overlay)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hills_server::{AiConfig, LocalTransport, Seat, Server, ServerConfig};
+    use hills_sim::PlayerId;
+
+    /// Offline play against the AI: the client holds only blue's seat, and
+    /// the AI moves red.
+    #[test]
+    fn connects_with_an_ai_opponent() {
+        let (transport, mut conns) = LocalTransport::new(&[PlayerId(0), PlayerId(1)]);
+        conns.truncate(1);
+        let config = ServerConfig {
+            seed: 2,
+            seats: [Seat::Human, Seat::Ai(AiConfig::default())],
+            ..ServerConfig::default()
+        };
+        let mut server = Server::new(config, transport);
+        let red = |s: &Server<LocalTransport>| -> Vec<Vec2> {
+            s.sim()
+                .units()
+                .iter()
+                .filter(|u| u.owner == PlayerId(1))
+                .map(|u| u.pos)
+                .collect()
+        };
+        let start = red(&server);
+        let game = Game::connect(conns, || server.tick()).expect("connect");
+        assert_eq!(game.me(), PlayerId(0));
+        for _ in 0..40 {
+            server.tick();
+        }
+        assert_ne!(red(&server), start, "the AI didn't move red");
+    }
+}
