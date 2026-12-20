@@ -3,10 +3,20 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use hills_ai::{Ai, AiConfig};
 use hills_proto::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Snapshot};
-use hills_sim::{PlayerId, Sim, SimConfig, TICK_HZ};
+use hills_sim::{PlayerId, Sim, SimConfig, TICK_HZ, Team};
 
 use crate::transport::Transport;
+
+/// Who plays a team.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Seat {
+    /// A client connects and plays it (or nobody does).
+    Human,
+    /// The server's built-in AI plays it. A client can't join this seat.
+    Ai(AiConfig),
+}
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -19,6 +29,15 @@ pub struct ServerConfig {
     /// Honor debug messages (live tuning, restart). On for the embedded
     /// offline server, off for the dedicated server.
     pub allow_debug: bool,
+    /// Who plays team A and team B.
+    pub seats: [Seat; 2],
+}
+
+impl ServerConfig {
+    /// The seat of `team`.
+    pub fn seat(&self, team: Team) -> &Seat {
+        &self.seats[team.player().0 as usize]
+    }
 }
 
 impl Default for ServerConfig {
@@ -28,6 +47,7 @@ impl Default for ServerConfig {
             sim: SimConfig::default(),
             max_catch_up_ticks: 5,
             allow_debug: false,
+            seats: [Seat::Human, Seat::Human],
         }
     }
 }
@@ -52,16 +72,20 @@ pub struct Server<T: Transport> {
     transport: T,
     /// Seats that completed the handshake, in handshake order.
     clients: Vec<PlayerId>,
+    /// One per AI seat, in team order.
+    ais: Vec<Ai>,
 }
 
 impl<T: Transport> Server<T> {
     pub fn new(config: ServerConfig, transport: T) -> Self {
         let sim = Sim::new(config.seed, config.sim.clone());
+        let ais = make_ais(&config);
         Self {
             config,
             sim,
             transport,
             clients: Vec::new(),
+            ais,
         }
     }
 
@@ -75,10 +99,28 @@ impl<T: Transport> Server<T> {
         self.sim.apply(player, command);
     }
 
-    /// One tick's work: handle messages, step the sim, send snapshots.
+    /// One tick's work: handle messages, let AI seats think, step the sim,
+    /// send snapshots.
+    ///
+    /// AI commands go through [`Sim::apply`], the same validation as a
+    /// client's.
     pub fn tick(&mut self) {
         for (player, msg) in self.transport.poll_incoming() {
             self.handle(player, msg);
+        }
+        // Every AI thinks about the same state before any of their commands
+        // apply, so neither sees the other's fresh orders (that would break
+        // mirror fairness).
+        let mut ai_commands = Vec::new();
+        for ai in &mut self.ais {
+            if ai.due(self.sim.tick()) {
+                ai_commands.push((ai.team().player(), ai.think(&self.sim)));
+            }
+        }
+        for (player, commands) in ai_commands {
+            for command in &commands {
+                self.sim.apply(player, command);
+            }
         }
         self.sim.step();
         let snapshot = Snapshot::from_sim(&self.sim);
@@ -105,6 +147,10 @@ impl<T: Transport> Server<T> {
                     log::warn!("{player:?} ({name}) has no team; ignored");
                     return;
                 };
+                if *self.config.seat(team) != Seat::Human {
+                    log::warn!("{player:?} ({name}) asked for team {team:?}, an AI seat; ignored");
+                    return;
+                }
                 if self.clients.contains(&player) {
                     log::debug!("{player:?} said hello twice");
                 } else {
@@ -136,6 +182,7 @@ impl<T: Transport> Server<T> {
             ClientMsg::DebugRestart => {
                 log::info!("{player:?} restarted the match");
                 self.sim.restart();
+                self.ais = make_ais(&self.config);
             }
         }
     }
@@ -185,4 +232,16 @@ impl<T: Transport> Server<T> {
             elapsed: start.elapsed(),
         }
     }
+}
+
+/// Fresh AIs for the config's AI seats, seeded from the match seed (the same
+/// seed for both, so mirrored AI battles are fair).
+fn make_ais(config: &ServerConfig) -> Vec<Ai> {
+    [Team::A, Team::B]
+        .into_iter()
+        .filter_map(|team| match config.seat(team) {
+            Seat::Ai(ai) => Some(Ai::new(team, config.seed, ai.clone())),
+            Seat::Human => None,
+        })
+        .collect()
 }

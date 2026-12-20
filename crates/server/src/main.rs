@@ -1,7 +1,7 @@
 //! Headless dedicated server.
 //!
 //! ```text
-//! hills-server [--seed <u64>] [--ticks <N>] [--battle]
+//! hills-server [--seed <u64>] [--ticks <N>] [--battle] [--ai a|b|a,b]
 //! ```
 //!
 //! There is no network transport yet, so the server runs with no seats: it
@@ -13,14 +13,18 @@
 //! logs the result. It exits with an error if the match is still undecided
 //! after `--ticks` ticks (default 6000, five minutes of game time). CI runs
 //! it to check that a full match ends.
+//!
+//! `--ai` hands teams to the built-in AI. In `--battle`, a team without
+//! the AI gets the attack-move to the center, so `--battle --ai a` is the
+//! AI against the M2 behavior and `--battle --ai a,b` is AI against AI.
 
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
-use hills_server::{LocalTransport, Server, ServerConfig, Transport};
+use hills_server::{AiConfig, LocalTransport, Seat, Server, ServerConfig, Transport};
 use hills_sim::{Command, Outcome, Team};
 
-const USAGE: &str = "usage: hills-server [--seed <u64>] [--ticks <N>] [--battle]";
+const USAGE: &str = "usage: hills-server [--seed <u64>] [--ticks <N>] [--battle] [--ai a|b|a,b]";
 
 /// Tick limit for `--battle` without `--ticks`.
 const BATTLE_TICKS: u64 = 6000;
@@ -32,6 +36,8 @@ struct Args {
     seed: u64,
     ticks: Option<u64>,
     battle: bool,
+    /// Teams the AI plays.
+    ai: Vec<Team>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -39,6 +45,7 @@ fn parse_args() -> Result<Args> {
         seed: 0,
         ticks: None,
         battle: false,
+        ai: Vec::new(),
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -52,6 +59,18 @@ fn parse_args() -> Result<Args> {
                 args.ticks = Some(value("--ticks")?.parse().context("--ticks must be a u64")?)
             }
             "--battle" => args.battle = true,
+            "--ai" => {
+                for team in value("--ai")?.split(',') {
+                    let team = match team.trim().to_ascii_lowercase().as_str() {
+                        "a" => Team::A,
+                        "b" => Team::B,
+                        other => bail!("--ai takes a, b or a,b, not {other:?}\n{USAGE}"),
+                    };
+                    if !args.ai.contains(&team) {
+                        args.ai.push(team);
+                    }
+                }
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -66,21 +85,30 @@ fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = parse_args()?;
     let (transport, _connections) = LocalTransport::new(&[]);
+    let seat = |team| {
+        if args.ai.contains(&team) {
+            Seat::Ai(AiConfig::default())
+        } else {
+            Seat::Human
+        }
+    };
     let config = ServerConfig {
         seed: args.seed,
+        seats: [seat(Team::A), seat(Team::B)],
         ..ServerConfig::default()
     };
     let mut server = Server::new(config, transport);
     log::info!(
-        "hills-server: protocol v{}, {} Hz, seed {}, map hash {:016x}",
+        "hills-server: protocol v{}, {} Hz, seed {}, map hash {:016x}, AI seats {:?}",
         hills_proto::PROTOCOL_VERSION,
         hills_sim::TICK_HZ,
         args.seed,
-        server.sim().map().content_hash()
+        server.sim().map().content_hash(),
+        args.ai
     );
 
     if args.battle {
-        return battle(&mut server, args.ticks.unwrap_or(BATTLE_TICKS));
+        return battle(&mut server, &args.ai, args.ticks.unwrap_or(BATTLE_TICKS));
     }
 
     let never = AtomicBool::new(false);
@@ -103,11 +131,12 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// The `--battle` mode: both armies attack-move to the center; step as fast
-/// as possible until the match is decided or `limit` ticks have run.
-fn battle<T: Transport>(server: &mut Server<T>, limit: u64) -> Result<()> {
+/// The `--battle` mode: teams the AI doesn't play attack-move to the center;
+/// step as fast as possible until the match is decided or `limit` ticks
+/// have run.
+fn battle<T: Transport>(server: &mut Server<T>, ai: &[Team], limit: u64) -> Result<()> {
     let center = server.sim().terrain().center();
-    for team in [Team::A, Team::B] {
+    for team in [Team::A, Team::B].into_iter().filter(|t| !ai.contains(t)) {
         let player = team.player();
         let units = server
             .sim()

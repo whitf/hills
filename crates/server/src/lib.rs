@@ -18,7 +18,8 @@ use std::thread::JoinHandle;
 
 use hills_sim::PlayerId;
 
-pub use server::{RunStats, Server, ServerConfig};
+pub use hills_ai::AiConfig;
+pub use server::{RunStats, Seat, Server, ServerConfig};
 pub use transport::{Disconnected, LocalConnection, LocalTransport, Transport};
 
 /// The seats of an offline match: both players are local.
