@@ -1,6 +1,6 @@
 # M3 — Map content
 
-**Branch:** `m3-map-content` (planning) · **Status:** M3a and M3b done; M3c started (`--opponent` flag merged early), phases 9–13 to do
+**Branch:** `m3-map-content` (planning) · **Status:** done (M3a, M3b, M3c), pending a playtest of M3c in the window
 
 M3 ships in three parts. The first two are headless, like M1a and M2a:
 
@@ -431,7 +431,19 @@ progress every 10 s, for tuning.*
 
 ### Phase 13 — finish
 
-- [ ] Measure FPS with 40 units and a full map (done-when M3c.7); note it
-  here.
-- [ ] Screenshots: a map overview and a fight at a ford. Update README
-  and this plan. CI green.
+- [x] Measure FPS with 40 units and a full map (done-when M3c.7).
+  *Debug build, `hills --battle --seed 3` against the AI for 70 s,
+  1600×900, vsync on: **59.3 FPS average, 55.8 minimum**; the slowest
+  frame's CPU time per half second averaged 5.8 ms (worst 8.2 ms). That
+  matches M2's 59.6 / 56 on this machine, where the compositor drops the
+  odd frame; the machine was also busy (load average about 8 from another
+  program). Every frame draws the whole terrain twice (shadow map and
+  scene) and all 116 features, so the view doesn't change the cost.*
+- [x] Screenshots: `m3c-overview.png` (a whole map), `m3c-ford-fight.png`
+  (a fight at a ford), `m3c-paths.png` (the path overlay). README and this
+  plan updated.
+
+*For the playtest (things screenshots can't show): shadows while panning
+and zooming; changing the opponent in the debug panel and pressing
+"Restart match"; whether units, trees and buildings read clearly at
+playing distance; a match against the AI.*

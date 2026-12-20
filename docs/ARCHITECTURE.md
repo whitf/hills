@@ -20,7 +20,7 @@ crates/
                          bin: headless dedicated server.
   client/  hills-client  bin `hills`: window, renderer, input, UI, interpolation.
                          Embeds hills-server for offline / host play.
-assets/                  .glb models, textures, map data (added later)
+assets/                  models/*.glb, built from the Blender scripts in src/
 docs/                    design, architecture, roadmap, milestone plans
 ```
 
