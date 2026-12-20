@@ -2,7 +2,8 @@
 //!
 //! The 3D scene renders into a 4× MSAA color target (with a matching 4×
 //! `Depth32Float` depth target) that resolves into the frame's sRGB view.
-//! Passes, in order: terrain → meshes (units, features) → overlays. egui is drawn afterwards,
+//! Passes, in order: terrain → meshes (units, features) → water →
+//! overlays. egui is drawn afterwards,
 //! in its own single-sample pass on the resolved image (see
 //! [`crate::app`]), so its renderer needs no MSAA or depth configuration.
 //!
@@ -14,6 +15,7 @@ pub mod features;
 pub mod mesh;
 pub mod overlay;
 pub mod terrain;
+pub mod water;
 
 use glam::{Mat4, Vec3};
 use hills_sim::Map;
@@ -222,20 +224,23 @@ pub struct Renderer {
     globals_bind_group: wgpu::BindGroup,
     terrain: terrain::TerrainRenderer,
     meshes: mesh::MeshRenderer,
+    water: water::WaterRenderer,
     overlay: overlay::OverlayRenderer,
     targets: Targets,
     height_max: f32,
 }
 
 impl Renderer {
-    /// `format` is the sRGB color format the scene resolves into. Pass
-    /// `wireframe` only if the device has `POLYGON_MODE_LINE`.
+    /// `format` is the sRGB color format the scene resolves into.
+    /// `deep_depth` is the sim's wading limit (`MapParams::deep_depth`).
+    /// Pass `wireframe` only if the device has `POLYGON_MODE_LINE`.
     pub fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         size: (u32, u32),
         queue: &wgpu::Queue,
         map: &Map,
+        deep_depth: f32,
         wireframe: bool,
     ) -> Self {
         let terrain = map.terrain();
@@ -291,6 +296,7 @@ impl Renderer {
                 wireframe,
             ),
             meshes,
+            water: water::WaterRenderer::new(device, &pipeline_layout, format, map, deep_depth),
             overlay: overlay::OverlayRenderer::new(device, &pipeline_layout, format),
             targets: Targets::new(device, format, size),
             height_max,
@@ -361,6 +367,7 @@ impl Renderer {
         pass.set_bind_group(0, &self.globals_bind_group, &[]);
         self.terrain.draw(&mut pass, scene.wireframe);
         self.meshes.draw(&mut pass);
+        self.water.draw(&mut pass);
         self.overlay.draw(&mut pass);
     }
 }

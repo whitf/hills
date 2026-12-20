@@ -216,6 +216,7 @@ impl Running {
             (surface_config.width, surface_config.height),
             &gpu.queue,
             &game.map,
+            game.config.map.deep_depth,
             gpu.wireframe,
         );
         let tuning = TuningPanel::new(&game.config);

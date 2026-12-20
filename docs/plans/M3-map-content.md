@@ -399,8 +399,11 @@ progress every 10 s, for tuning.*
   so its uphill side is buried instead of its downhill side floating.
   Tree kind and turn come from a hash of the position that is the same
   for a tree and its mirror image.*
-- [ ] Water: one plane at `water_level`, alpha-blended, darker where
-  deep (depth from the heightmap in the shader).
+- [x] Water (`render/water.rs`): a flat mesh at `water_level` over the
+  terrain cells that reach below it, alpha-blended after the solid
+  passes. Each vertex carries depth over the wading limit
+  (`deep_depth`), so the shader draws fords pale and see-through and deep
+  water dark and nearly opaque, with a pale shoreline.
 - [ ] Shadow map: one directional light, fitted to the map, sampled by
   the terrain, mesh and water shaders.
 

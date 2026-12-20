@@ -103,7 +103,15 @@ fn render(gpu: &Gpu, game: &Game) -> Result<Vec<u8>> {
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
-    let mut renderer = Renderer::new(device, srgb, (WIDTH, HEIGHT), &gpu.queue, &game.map, false);
+    let mut renderer = Renderer::new(
+        device,
+        srgb,
+        (WIDTH, HEIGHT),
+        &gpu.queue,
+        &game.map,
+        game.config.map.deep_depth,
+        false,
+    );
     let viewport = Vec2::new(WIDTH as f32, HEIGHT as f32);
     let proj = Projector::new(&game.camera, viewport);
     let (units, overlay) = game.scene(Instant::now(), game.camera.eye());
