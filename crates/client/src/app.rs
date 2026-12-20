@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use glam::Vec2;
 use hills_proto::ClientMsg;
-use hills_server::{EmbeddedServer, ServerConfig, spawn_embedded};
+use hills_server::{AiConfig, EmbeddedServer, Seat, ServerConfig, spawn_embedded};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -27,8 +27,20 @@ use crate::selection::ScreenRect;
 pub struct Options {
     pub seed: u64,
     pub vsync: bool,
-    /// Start with both armies attack-moving to the center.
+    /// Start with both armies attack-moving to the center (with the AI:
+    /// only yours).
     pub battle: bool,
+    pub opponent: Opponent,
+}
+
+/// Who plays red in offline play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opponent {
+    /// The embedded server's AI.
+    Ai,
+    /// Nobody: red only shoots what comes into range, and the debug panel
+    /// can switch you to it (the M2 sandbox).
+    None,
 }
 
 pub fn run(options: Options) -> Result<()> {
@@ -127,6 +139,7 @@ impl Running {
             seed,
             vsync,
             battle,
+            opponent,
         } = options;
         let window = Arc::new(
             event_loop.create_window(
@@ -179,9 +192,18 @@ impl Running {
             seed,
             // Offline play: live tuning and restart are allowed.
             allow_debug: true,
+            seats: match opponent {
+                Opponent::Ai => [Seat::Human, Seat::Ai(AiConfig::default())],
+                Opponent::None => [Seat::Human, Seat::Human],
+            },
             ..ServerConfig::default()
         })?;
-        let conns = std::mem::take(&mut server.connections);
+        let mut conns = std::mem::take(&mut server.connections);
+        if opponent == Opponent::Ai {
+            // The AI holds red's seat; we only play blue.
+            conns.truncate(1);
+        }
+        log::info!("opponent: {opponent:?}");
         let mut game = Game::connect(conns, || std::thread::sleep(Duration::from_millis(5)))?;
         if battle {
             game.update_view(Instant::now());

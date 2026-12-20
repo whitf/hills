@@ -392,8 +392,10 @@ progress every 10 s, for tuning.*
 
 ### Phase 12 — opponent and debug
 
-- [ ] `--opponent ai|none`, default `ai`; the debug panel's choice takes
-  effect at restart.
+- [x] `--opponent ai|none`, default `ai`. *Done early (merged with M3b,
+  for a playtest): with the AI, the client keeps only blue's connection,
+  and the debug panel shows "red: AI" instead of the seat switch.*
+- [ ] The debug panel's opponent choice, taking effect at restart.
 - [ ] Path overlay toggle: the server sends the client its own units'
   paths when `allow_debug` is on.
 
