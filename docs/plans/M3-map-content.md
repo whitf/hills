@@ -1,6 +1,6 @@
 # M3 — Map content
 
-**Branch:** `m3-map-content` (planning) · **Status:** M3a done
+**Branch:** `m3-map-content` (planning) · **Status:** M3a and M3b done
 
 M3 ships in three parts. The first two are headless, like M1a and M2a:
 
@@ -291,28 +291,77 @@ Each phase ends compiling, tested and committed.
 
 ### Phase 6 — the AI crate and AI seats
 
-- [ ] `crates/ai` (`hills-ai`): `Ai::new(team, seed, AiConfig)`,
+- [x] `crates/ai` (`hills-ai`): `Ai::new(team, seed, AiConfig)`,
   `Ai::think(&Sim) -> Vec<Command>`, called every `think_ticks` (5).
-- [ ] `ServerConfig` seats: `Seat::Human | Seat::Ai(AiConfig)`. AI
-  commands go through the same validation as a player's.
-- [ ] `hills-server --battle --ai a,b`.
+  `Ai::due(tick)` says when. *Each AI works in a view where its army
+  starts on the `-x` side (positions × ±1, which is exact), and both AIs
+  seed their RNG from the match seed alone, so two AIs on a mirrored map
+  compute the same numbers.*
+- [x] `ServerConfig` seats: `Seat::Human | Seat::Ai(AiConfig)`. AI
+  commands go through the same validation as a player's (`Sim::apply`).
+  A client can't join an AI seat, and `DebugRestart` gives the AIs a fresh
+  start. *Added: every AI thinks about the same state before any of their
+  commands apply. Applying A's commands before B thought let B see A's
+  fresh orders and broke the mirror.*
+- [x] `hills-server --battle --ai a,b`. A team without the AI gets the M2
+  attack-move to the center, so `--ai a` is AI against M2 behavior.
 
 ### Phase 7 — behavior
 
-- [ ] Army state: centroid, spread, health; enemy state likewise.
-- [ ] Plan: pick a high-ground point near the center line, reachable
-  before the enemy, scored by height and distance (uses the sim's
-  terrain and pathing). Gather there, hold, and attack-move when the
-  enemy comes within a threshold or is weaker.
-- [ ] Micro: focus fire on the lowest-HP enemy in range; pull units below
-  `retreat_hp` back behind the group; with `kite` on, step back while
-  reloading if an enemy is closer than `kite_distance`.
-- [ ] All thresholds in `AiConfig`.
+- [x] Army state: centroid, spread, HP, mean height; enemy state likewise.
+- [x] Plan: score a grid of points on our side by mean height over a 5 m
+  open disk minus distance from the army, keeping only those we reach
+  first (`reach_ratio`); pick at random (seeded) among the near-best.
+  Gather there with an attack-move, hold, and engage (attack-move at the
+  enemy's centroid, re-aimed as it moves) when we're stronger
+  (`advantage_ratio`), when the enemy comes within `engage_distance`
+  without being below us, or after `patience_ticks`. *Scoring uses
+  terrain and ground lookups, not pathing: the sim's pathing already sends
+  units to the nearest reachable point.*
+- [x] Micro: focus fire, retreat, kite.
+  - *Focus fire picks, per unit, the weakest enemy in range that isn't
+    walking and that the shots already in flight (plus shots assigned
+    this think) won't kill. The first version, plain lowest HP, lost 18 of
+    20 to the sim's nearest-enemy targeting: everyone fired at the same
+    dying unit, and low-HP targets were often retreating and dodged.*
+  - *Low units (below `retreat_hp`) step back behind the group when an
+    enemy is near, but only while at least `retreat_cover` (40%) of the
+    army is healthy; otherwise the last units stood off forever.*
+  - *Kiting is built but off by default: units engage at full range, so
+    it almost never triggers (19 of 20 matches were identical with it on).*
+- [x] All thresholds in `AiConfig`.
 
 ### Phase 8 — tests and finish
 
-- [ ] Tests per done-when M3b.4. CI runs `--battle --ai a,b`.
-- [ ] Record win rates and match lengths here.
+- [x] Tests per done-when M3b.4 (`crates/ai/tests/matches.rs`, plus AI
+  seat and restart tests in the server). CI runs `--battle --ai a,b` and
+  `--battle --ai a`.
+- [x] Record win rates and match lengths here.
+
+*Results (release build, default `AiConfig`, game time):*
+
+| Match | Result | Length |
+|---|---|---|
+| AI vs passive army, 10 seeds | AI won 10/10, losing 0–1 units | 84–100 s, mean 92 s |
+| AI vs M2 behavior, 20 seeds | AI won 20/20, 10–20 units left (18+ on 19 seeds) | 49–85 s, mean 72 s |
+| Mirrored AI vs AI, 10 seeds | 10 draws, exact mirror every tick | 64–131 s, mean 104 s |
+| AI vs AI, different seeds per side, 10 seeds | A 6, B 3, 1 draw; all ended | 70–109 s |
+
+*The M2 behavior walks into the river valley at the center, where the AI
+shoots down at it from the banks; that's why the score is so lopsided.*
+
+*Each feature's worth, from the ignored `micro_ablation` test (default AI
+against a copy with one change, 20 seeds):*
+
+| Copy | Default AI's record |
+|---|---|
+| No focus fire | won 20, lost 0 |
+| No retreat | won 17, lost 3 |
+| No high ground (`height_weight` 0) | won 19, lost 1 |
+| Kiting on | won 1, 19 identical draws |
+
+*`cargo run -p hills-ai --example trace -- <seed> [m2]` prints a match's
+progress every 10 s, for tuning.*
 
 ## M3c tasks (branch `m3c-content-client`)
 
