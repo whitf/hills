@@ -28,6 +28,8 @@ pub struct ScreenshotArgs {
     /// Camera focus `(x, z)` and distance.
     pub camera: Option<(Vec2, f32)>,
     pub select_all: bool,
+    /// Draw the selected units' paths (the debug overlay).
+    pub paths: bool,
 }
 
 pub fn run(args: &ScreenshotArgs) -> Result<()> {
@@ -35,6 +37,8 @@ pub fn run(args: &ScreenshotArgs) -> Result<()> {
     let mut server = Server::new(
         ServerConfig {
             seed: args.seed,
+            // The path overlay is a debug message.
+            allow_debug: args.paths,
             ..ServerConfig::default()
         },
         transport,
@@ -44,6 +48,7 @@ pub fn run(args: &ScreenshotArgs) -> Result<()> {
 
     // Opening orders: both armies attack-move to the middle and fight.
     game.order_battle()?;
+    game.set_show_paths(args.paths)?;
     for _ in 0..args.ticks {
         server.tick();
     }

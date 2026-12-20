@@ -417,9 +417,17 @@ progress every 10 s, for tuning.*
 - [x] `--opponent ai|none`, default `ai`. *Done early (merged with M3b,
   for a playtest): with the AI, the client keeps only blue's connection,
   and the debug panel shows "red: AI" instead of the seat switch.*
-- [ ] The debug panel's opponent choice, taking effect at restart.
-- [ ] Path overlay toggle: the server sends the client its own units'
-  paths when `allow_debug` is on.
+- [x] The debug panel's opponent choice (AI / none) and a "Restart
+  match" button. *A changed opponent needs different seats, so that
+  restart starts a fresh embedded server (same seed and tuning, so the
+  same map) and reconnects, keeping the camera and toggles. An unchanged
+  one sends `DebugRestart` as before. Not yet tried in the window: it
+  can't be driven from a screenshot.*
+- [x] Path overlay toggle: `ClientMsg::DebugShowPaths` asks, and the
+  server sends `ServerMsg::DebugPaths` (the asking player's own units'
+  remaining waypoints) after each snapshot, only when `allow_debug` is on.
+  Protocol version 5. The client draws selected units' paths along the
+  ground. `hills --screenshot ... --paths` shows it.
 
 ### Phase 13 — finish
 

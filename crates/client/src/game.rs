@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use glam::{Vec2, Vec3};
-use hills_proto::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
+use hills_proto::{ClientMsg, PROTOCOL_VERSION, ServerMsg, UnitPath};
 use hills_server::LocalConnection;
 use hills_sim::{Command, Event, Map, PlayerId, ProjectileId, SimConfig, Team, UnitId, rules};
 
@@ -22,6 +22,8 @@ pub const TEAM_B_COLOR: [f32; 3] = [0.80, 0.12, 0.08];
 const RING_COLOR: [f32; 4] = [0.25, 1.0, 0.35, 0.9];
 const MOVE_COLOR: [f32; 3] = [1.0, 0.95, 0.4];
 const ATTACK_COLOR: [f32; 3] = [1.0, 0.25, 0.18];
+/// The debug path overlay.
+const PATH_COLOR: [f32; 4] = [0.2, 0.9, 1.0, 0.85];
 const MARKER_LIFETIME: Duration = Duration::from_millis(800);
 /// Dead units sink into the ground over this long.
 const DEATH_FADE: Duration = Duration::from_millis(600);
@@ -111,6 +113,10 @@ pub struct Game {
     pub picking: PickParams,
     pub contours: bool,
     pub shadows: bool,
+    /// Whether the server is sending our units' paths (debug overlay).
+    show_paths: bool,
+    /// The latest paths of the active seat's units.
+    paths: Vec<UnitPath>,
     pub wireframe: bool,
 }
 
@@ -143,7 +149,7 @@ impl Game {
                     match msg {
                         ServerMsg::Welcome { .. } => welcomes[i] = Some(msg),
                         ServerMsg::Snapshot(s) if i == 0 => early.push(s),
-                        ServerMsg::Snapshot(_) => {}
+                        ServerMsg::Snapshot(_) | ServerMsg::DebugPaths { .. } => {}
                     }
                 }
             }
@@ -185,6 +191,8 @@ impl Game {
             picking: PickParams::default(),
             contours: true,
             shadows: true,
+            show_paths: false,
+            paths: Vec::new(),
             wireframe: false,
         };
         let now = Instant::now();
@@ -216,8 +224,18 @@ impl Game {
     /// Hands control to another local seat.
     pub fn set_active_seat(&mut self, seat: usize) {
         if seat < self.conns.len() && seat != self.active {
+            // The path overlay follows the seat. A failed send means the
+            // server is gone, which `poll` reports.
+            let watching = self.show_paths;
+            if watching {
+                let _ = self.send_debug(ClientMsg::DebugShowPaths(false));
+            }
             self.active = seat;
             self.selection.clear();
+            self.paths.clear();
+            if watching {
+                let _ = self.send_debug(ClientMsg::DebugShowPaths(true));
+            }
         }
     }
 
@@ -229,6 +247,9 @@ impl Game {
             loop {
                 match c.try_recv_checked() {
                     Ok(Some(ServerMsg::Snapshot(s))) if i == 0 => snapshots.push(s),
+                    Ok(Some(ServerMsg::DebugPaths { paths, .. })) if i == self.active => {
+                        self.paths = paths;
+                    }
                     Ok(Some(_)) => {}
                     Ok(None) => break,
                     Err(_) => {
@@ -466,6 +487,21 @@ impl Game {
         Ok(())
     }
 
+    pub fn show_paths(&self) -> bool {
+        self.show_paths
+    }
+
+    /// Turns the path overlay on or off: asks the server (on the active
+    /// seat) to start or stop sending paths.
+    pub fn set_show_paths(&mut self, on: bool) -> Result<()> {
+        if on != self.show_paths {
+            self.show_paths = on;
+            self.paths.clear();
+            self.send_debug(ClientMsg::DebugShowPaths(on))?;
+        }
+        Ok(())
+    }
+
     /// Sends a debug message (tuning, restart) on the active seat.
     pub fn send_debug(&self, msg: ClientMsg) -> Result<()> {
         Ok(self.conns[self.active].send(msg)?)
@@ -521,6 +557,30 @@ impl Game {
                     0.16,
                     RING_COLOR,
                 );
+            }
+        }
+        if self.show_paths {
+            for path in &self.paths {
+                if !self.selection.contains(path.unit) {
+                    continue;
+                }
+                let Some(u) = self.view.units.iter().find(|u| u.id == path.unit) else {
+                    continue;
+                };
+                let points: Vec<Vec2> = std::iter::once(u.pos)
+                    .chain(path.waypoints.iter().copied())
+                    .collect();
+                overlay::path(
+                    &mut overlay,
+                    self.map.terrain(),
+                    &points,
+                    0.14,
+                    eye,
+                    PATH_COLOR,
+                );
+                for w in &path.waypoints {
+                    overlay::ring(&mut overlay, self.map.terrain(), *w, 0.3, 0.12, PATH_COLOR);
+                }
             }
         }
         for m in &self.markers {

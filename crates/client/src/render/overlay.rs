@@ -70,6 +70,30 @@ pub fn strip(
     out.extend_from_slice(&[a0, a1, b0, b0, a1, b1]);
 }
 
+/// Longest piece of a [`path`] line before it is split to follow the ground.
+const PATH_STEP: f32 = 2.0;
+
+/// Appends a line through `points` (ground-plane positions) that follows
+/// the terrain, as camera-facing strips.
+pub fn path(
+    out: &mut Vec<OverlayVertex>,
+    terrain: &Terrain,
+    points: &[Vec2],
+    width: f32,
+    eye: Vec3,
+    color: [f32; 4],
+) {
+    let lift = |p: Vec2| terrain.surface_point(p) + Vec3::Y * (LIFT * 2.0);
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let pieces = (a.distance(b) / PATH_STEP).ceil().max(1.0) as usize;
+        for i in 0..pieces {
+            let t = |k: usize| a.lerp(b, k as f32 / pieces as f32);
+            strip(out, lift(t(i)), lift(t(i + 1)), width, eye, color);
+        }
+    }
+}
+
 pub struct OverlayRenderer {
     pipeline: wgpu::RenderPipeline,
     vertices: DynamicBuffer,

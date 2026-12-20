@@ -16,7 +16,7 @@ pub use hills_sim::Command;
 use hills_sim::{Event, OrderKind, Outcome, PlayerId, ProjectileId, Sim, SimConfig, Team, UnitId};
 
 /// Bumped whenever a message layout changes; client and server must match.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Client → server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,6 +33,8 @@ pub enum ClientMsg {
     DebugSetConfig(Box<SimConfig>),
     /// Start the match over. Debug only, like `DebugSetConfig`.
     DebugRestart,
+    /// Turn [`ServerMsg::DebugPaths`] on or off for this player. Debug only.
+    DebugShowPaths(bool),
 }
 
 /// Server → client.
@@ -52,6 +54,20 @@ pub enum ServerMsg {
         config: Box<SimConfig>,
     },
     Snapshot(Snapshot),
+    /// The paths this player's units are following, sent after each
+    /// snapshot to players that asked with [`ClientMsg::DebugShowPaths`].
+    DebugPaths {
+        tick: u32,
+        paths: Vec<UnitPath>,
+    },
+}
+
+/// Where one unit is headed: its remaining waypoints, next one first, ending
+/// at its goal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UnitPath {
+    pub unit: UnitId,
+    pub waypoints: Vec<Vec2>,
 }
 
 /// The visible state of the match after a tick.

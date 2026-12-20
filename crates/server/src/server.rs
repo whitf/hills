@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use hills_ai::{Ai, AiConfig};
-use hills_proto::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Snapshot};
+use hills_proto::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Snapshot, UnitPath};
 use hills_sim::{PlayerId, Sim, SimConfig, TICK_HZ, Team};
 
 use crate::transport::Transport;
@@ -74,6 +74,8 @@ pub struct Server<T: Transport> {
     clients: Vec<PlayerId>,
     /// One per AI seat, in team order.
     ais: Vec<Ai>,
+    /// Players that asked for their units' paths (debug only).
+    path_watchers: Vec<PlayerId>,
 }
 
 impl<T: Transport> Server<T> {
@@ -86,6 +88,7 @@ impl<T: Transport> Server<T> {
             transport,
             clients: Vec::new(),
             ais,
+            path_watchers: Vec::new(),
         }
     }
 
@@ -127,6 +130,25 @@ impl<T: Transport> Server<T> {
         for &player in &self.clients {
             self.transport
                 .send(player, ServerMsg::Snapshot(snapshot.clone()));
+        }
+        for &player in &self.path_watchers {
+            let paths = self
+                .sim
+                .units()
+                .iter()
+                .filter(|u| u.owner == player && !u.path.is_empty())
+                .map(|u| UnitPath {
+                    unit: u.id,
+                    waypoints: u.path.clone(),
+                })
+                .collect();
+            self.transport.send(
+                player,
+                ServerMsg::DebugPaths {
+                    tick: self.sim.tick(),
+                    paths,
+                },
+            );
         }
     }
 
@@ -172,7 +194,11 @@ impl<T: Transport> Server<T> {
                 log::debug!("{player:?} sent a message before hello; dropped");
             }
             ClientMsg::Command(command) => self.sim.apply(player, &command),
-            ClientMsg::DebugSetConfig(_) | ClientMsg::DebugRestart if !self.config.allow_debug => {
+            ClientMsg::DebugSetConfig(_)
+            | ClientMsg::DebugRestart
+            | ClientMsg::DebugShowPaths(_)
+                if !self.config.allow_debug =>
+            {
                 log::warn!("{player:?} sent a debug message, but debug is off; ignored");
             }
             ClientMsg::DebugSetConfig(config) => match self.sim.set_config(*config) {
@@ -183,6 +209,12 @@ impl<T: Transport> Server<T> {
                 log::info!("{player:?} restarted the match");
                 self.sim.restart();
                 self.ais = make_ais(&self.config);
+            }
+            ClientMsg::DebugShowPaths(on) => {
+                self.path_watchers.retain(|p| *p != player);
+                if on {
+                    self.path_watchers.push(player);
+                }
             }
         }
     }
