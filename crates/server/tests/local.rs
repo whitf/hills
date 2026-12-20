@@ -313,3 +313,74 @@ fn team_positions<T: hills_server::Transport>(server: &Server<T>, team: Team) ->
         .map(|u| u.pos)
         .collect()
 }
+
+#[test]
+fn paths_are_sent_only_when_asked_for_and_allowed() {
+    for allow_debug in [true, false] {
+        let (transport, conns) = LocalTransport::new(&[PlayerId(0), PlayerId(1)]);
+        let config = ServerConfig {
+            seed: 6,
+            allow_debug,
+            ..ServerConfig::default()
+        };
+        let mut server = Server::new(config, transport);
+        hello(&conns[0]);
+        hello(&conns[1]);
+        server.tick();
+        let mine: Vec<_> = server
+            .sim()
+            .units()
+            .iter()
+            .filter(|u| u.owner == PlayerId(0))
+            .map(|u| u.id)
+            .collect();
+        // Both sides walk, but only player 0 asks for paths.
+        for (conn, target) in [
+            (&conns[0], Vec2::new(40.0, 30.0)),
+            (&conns[1], Vec2::new(-40.0, -30.0)),
+        ] {
+            let units = server
+                .sim()
+                .units()
+                .iter()
+                .filter(|u| u.owner == conn.player())
+                .map(|u| u.id)
+                .collect();
+            conn.send(ClientMsg::Command(Command::Move { units, target }))
+                .unwrap();
+        }
+        conns[0].send(ClientMsg::DebugShowPaths(true)).unwrap();
+        for _ in 0..5 {
+            server.tick();
+        }
+        let paths = |conn: &hills_server::LocalConnection| -> Vec<Vec<hills_proto::UnitPath>> {
+            drain(conn)
+                .into_iter()
+                .filter_map(|m| match m {
+                    ServerMsg::DebugPaths { paths, .. } => Some(paths),
+                    _ => None,
+                })
+                .collect()
+        };
+        let got = paths(&conns[0]);
+        assert!(paths(&conns[1]).is_empty(), "player 1 didn't ask");
+        if !allow_debug {
+            assert!(got.is_empty(), "debug is off");
+            continue;
+        }
+        let last = got.last().expect("no paths sent");
+        assert_eq!(last.len(), mine.len());
+        for p in last {
+            assert!(mine.contains(&p.unit), "someone else's path");
+            // Group moves keep offsets, so each goal is near the target.
+            let goal = *p.waypoints.last().unwrap();
+            assert!(goal.distance(Vec2::new(40.0, 30.0)) < 15.0, "{goal}");
+        }
+        // Turning it off stops the messages.
+        conns[0].send(ClientMsg::DebugShowPaths(false)).unwrap();
+        server.tick();
+        drain(&conns[0]);
+        server.tick();
+        assert!(paths(&conns[0]).is_empty());
+    }
+}

@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! hills [--seed N] [--no-vsync] [--battle] [--opponent ai|none]
-//! hills --screenshot out.png [--seed N] [--ticks N] [--camera x,z,dist] [--select-all]
+//! hills --screenshot out.png [--seed N] [--ticks N] [--camera x,z,dist] [--select-all] [--paths]
 //! ```
 
 mod app;
@@ -26,7 +26,7 @@ use anyhow::{Context, Result, bail};
 use glam::Vec2;
 
 const USAGE: &str = "usage: hills [--seed N] [--no-vsync] [--battle] [--opponent ai|none]\n       \
-     hills --screenshot <out.png> [--seed N] [--ticks N] [--camera x,z,dist] [--select-all]";
+     hills --screenshot <out.png> [--seed N] [--ticks N] [--camera x,z,dist] [--select-all] [--paths]";
 
 /// Default scene for `--screenshot`: 3 s after the opening orders.
 const DEFAULT_SCREENSHOT_TICKS: u32 = 60;
@@ -54,6 +54,7 @@ fn main() -> Result<()> {
     let mut ticks = DEFAULT_SCREENSHOT_TICKS;
     let mut camera = None;
     let mut select_all = false;
+    let mut paths = false;
     let mut vsync = true;
     let mut battle = false;
     let mut opponent = app::Opponent::Ai;
@@ -69,6 +70,7 @@ fn main() -> Result<()> {
             "--ticks" => ticks = value("--ticks")?.parse().context("--ticks must be a u32")?,
             "--camera" => camera = Some(parse_camera(&value("--camera")?)?),
             "--select-all" => select_all = true,
+            "--paths" => paths = true,
             "--no-vsync" => vsync = false,
             "--battle" => battle = true,
             "--opponent" => {
@@ -93,6 +95,7 @@ fn main() -> Result<()> {
             ticks,
             camera,
             select_all,
+            paths,
         }),
         None => app::run(app::Options {
             seed,

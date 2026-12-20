@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use glam::Vec2;
 use hills_proto::ClientMsg;
 use hills_server::{AiConfig, EmbeddedServer, Seat, ServerConfig, spawn_embedded};
+use hills_sim::SimConfig;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -41,6 +42,30 @@ pub enum Opponent {
     /// Nobody: red only shoots what comes into range, and the debug panel
     /// can switch you to it (the M2 sandbox).
     None,
+}
+
+/// Starts an embedded server for an offline match and connects to it.
+/// With an AI opponent the game holds only blue's seat.
+fn start_match(seed: u64, opponent: Opponent, sim: SimConfig) -> Result<(EmbeddedServer, Game)> {
+    let mut server = spawn_embedded(ServerConfig {
+        seed,
+        sim,
+        // Offline play: live tuning and restart are allowed.
+        allow_debug: true,
+        seats: match opponent {
+            Opponent::Ai => [Seat::Human, Seat::Ai(AiConfig::default())],
+            Opponent::None => [Seat::Human, Seat::Human],
+        },
+        ..ServerConfig::default()
+    })?;
+    let mut conns = std::mem::take(&mut server.connections);
+    if opponent == Opponent::Ai {
+        // The AI holds red's seat; we only play blue.
+        conns.truncate(1);
+    }
+    log::info!("opponent: {opponent:?}");
+    let game = Game::connect(conns, || std::thread::sleep(Duration::from_millis(5)))?;
+    Ok((server, game))
 }
 
 pub fn run(options: Options) -> Result<()> {
@@ -86,6 +111,11 @@ struct Running {
     tuning: TuningPanel,
     fps: FpsCounter,
     last_frame: Instant,
+    seed: u64,
+    /// Who plays red now, and who will after the next restart (the debug
+    /// panel's choice).
+    opponent: Opponent,
+    next_opponent: Opponent,
     _server: EmbeddedServer,
 }
 
@@ -188,23 +218,7 @@ impl Running {
             surface_config.present_mode
         );
 
-        let mut server = spawn_embedded(ServerConfig {
-            seed,
-            // Offline play: live tuning and restart are allowed.
-            allow_debug: true,
-            seats: match opponent {
-                Opponent::Ai => [Seat::Human, Seat::Ai(AiConfig::default())],
-                Opponent::None => [Seat::Human, Seat::Human],
-            },
-            ..ServerConfig::default()
-        })?;
-        let mut conns = std::mem::take(&mut server.connections);
-        if opponent == Opponent::Ai {
-            // The AI holds red's seat; we only play blue.
-            conns.truncate(1);
-        }
-        log::info!("opponent: {opponent:?}");
-        let mut game = Game::connect(conns, || std::thread::sleep(Duration::from_millis(5)))?;
+        let (server, mut game) = start_match(seed, opponent, SimConfig::default())?;
         if battle {
             game.update_view(Instant::now());
             game.order_battle()?;
@@ -214,7 +228,9 @@ impl Running {
             &gpu.device,
             scene_format,
             (surface_config.width, surface_config.height),
-            game.map.terrain(),
+            &gpu.queue,
+            &game.map,
+            game.config.map.deep_depth,
             gpu.wireframe,
         );
         let tuning = TuningPanel::new(&game.config);
@@ -257,6 +273,9 @@ impl Running {
             tuning,
             fps: FpsCounter::default(),
             last_frame: Instant::now(),
+            seed,
+            opponent,
+            next_opponent: opponent,
             _server: server,
         })
     }
@@ -457,6 +476,8 @@ impl Running {
         let my_team = game.me().team();
         let tuning = &mut self.tuning;
         let (mut tuned, mut restart) = (None, false);
+        let mut show_paths = game.show_paths();
+        let next_opponent = &mut self.next_opponent;
         let mut seat = game.active_seat();
         let seats = game.conns.len();
         let drag = self
@@ -474,6 +495,10 @@ impl Running {
                 &stats,
                 DebugToggles {
                     contours: &mut game.contours,
+                    shadows: &mut game.shadows,
+                    paths: &mut show_paths,
+                    opponent: &mut *next_opponent,
+                    restart: &mut restart,
                     wireframe: &mut game.wireframe,
                     wireframe_supported,
                     seat: &mut seat,
@@ -482,7 +507,7 @@ impl Running {
                 },
             );
             tuned = tuning.show(&ctx, &game.config);
-            restart = debug_ui::match_over(&ctx, outcome, my_team);
+            restart |= debug_ui::match_over(&ctx, outcome, my_team);
             if let Some((cursor, bonus)) = hover {
                 let ppp = ctx.pixels_per_point();
                 let at = egui::pos2(cursor.x / ppp + 16.0, cursor.y / ppp + 8.0);
@@ -531,9 +556,25 @@ impl Running {
             game.send_debug(ClientMsg::DebugSetConfig(Box::new(config.clone())))?;
             game.config = config;
         }
-        if restart {
-            game.send_debug(ClientMsg::DebugRestart)?;
-            game.selection.clear();
+        game.set_show_paths(show_paths)?;
+        if restart && self.next_opponent != self.opponent {
+            // A different opponent means different seats: start a fresh
+            // server (same seed and tuning, so the same map) and carry the
+            // view over.
+            let (server, mut fresh) =
+                start_match(self.seed, self.next_opponent, self.game.config.clone())?;
+            fresh.camera = self.game.camera.clone();
+            fresh.contours = self.game.contours;
+            fresh.shadows = self.game.shadows;
+            fresh.wireframe = self.game.wireframe;
+            fresh.set_show_paths(show_paths)?;
+            // The old game's connections go before its server.
+            self.game = fresh;
+            self._server = server;
+            self.opponent = self.next_opponent;
+        } else if restart {
+            self.game.send_debug(ClientMsg::DebugRestart)?;
+            self.game.selection.clear();
         }
         self.egui_state
             .handle_platform_output(&self.window, output.platform_output);
@@ -598,6 +639,7 @@ impl Running {
                 view_proj: proj.view_proj,
                 camera_pos: self.game.camera.eye(),
                 contours: self.game.contours,
+                shadows: self.game.shadows,
                 wireframe: self.game.wireframe,
                 units: &units,
                 overlay: &overlay,

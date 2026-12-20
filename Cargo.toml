@@ -37,6 +37,8 @@ egui-winit = { version = "0.38", default-features = false, features = ["wayland"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Models are single .glb files with no textures, so no "import" feature.
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -3,6 +3,8 @@
 use glam::Vec3;
 use hills_sim::{Outcome, SimConfig, Team};
 
+use crate::app::Opponent;
+
 /// Frame rate averaged over half-second windows.
 pub struct FpsCounter {
     frames: u32,
@@ -78,6 +80,13 @@ pub struct DebugStats {
 /// Settings the panel can change.
 pub struct DebugToggles<'a> {
     pub contours: &'a mut bool,
+    pub shadows: &'a mut bool,
+    /// Draw selected units' paths.
+    pub paths: &'a mut bool,
+    /// Who plays red after the next restart.
+    pub opponent: &'a mut Opponent,
+    /// Set when "Restart match" is clicked.
+    pub restart: &'a mut bool,
     pub wireframe: &'a mut bool,
     pub wireframe_supported: bool,
     pub seat: &'a mut usize,
@@ -129,6 +138,8 @@ pub fn show(ctx: &egui::Context, stats: &DebugStats, toggles: DebugToggles) {
             }
             ui.separator();
             ui.checkbox(toggles.contours, "contour lines");
+            ui.checkbox(toggles.shadows, "shadows");
+            ui.checkbox(toggles.paths, "paths of selected units");
             ui.add_enabled(
                 toggles.wireframe_supported,
                 egui::Checkbox::new(toggles.wireframe, "wireframe terrain"),
@@ -143,6 +154,18 @@ pub fn show(ctx: &egui::Context, stats: &DebugStats, toggles: DebugToggles) {
                     ui.label("(red: AI)");
                 }
             });
+            ui.horizontal(|ui| {
+                ui.label("opponent:");
+                ui.radio_value(toggles.opponent, Opponent::Ai, "AI");
+                ui.radio_value(toggles.opponent, Opponent::None, "none");
+            });
+            if ui
+                .button("Restart match")
+                .on_hover_text("Starts over. A changed opponent takes effect here.")
+                .clicked()
+            {
+                *toggles.restart = true;
+            }
             ui.checkbox(toggles.tuning, "tuning window (F2)");
         });
 }

@@ -28,6 +28,8 @@ pub struct ScreenshotArgs {
     /// Camera focus `(x, z)` and distance.
     pub camera: Option<(Vec2, f32)>,
     pub select_all: bool,
+    /// Draw the selected units' paths (the debug overlay).
+    pub paths: bool,
 }
 
 pub fn run(args: &ScreenshotArgs) -> Result<()> {
@@ -35,6 +37,8 @@ pub fn run(args: &ScreenshotArgs) -> Result<()> {
     let mut server = Server::new(
         ServerConfig {
             seed: args.seed,
+            // The path overlay is a debug message.
+            allow_debug: args.paths,
             ..ServerConfig::default()
         },
         transport,
@@ -44,6 +48,7 @@ pub fn run(args: &ScreenshotArgs) -> Result<()> {
 
     // Opening orders: both armies attack-move to the middle and fight.
     game.order_battle()?;
+    game.set_show_paths(args.paths)?;
     for _ in 0..args.ticks {
         server.tick();
     }
@@ -103,7 +108,15 @@ fn render(gpu: &Gpu, game: &Game) -> Result<Vec<u8>> {
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
-    let mut renderer = Renderer::new(device, srgb, (WIDTH, HEIGHT), game.map.terrain(), false);
+    let mut renderer = Renderer::new(
+        device,
+        srgb,
+        (WIDTH, HEIGHT),
+        &gpu.queue,
+        &game.map,
+        game.config.map.deep_depth,
+        false,
+    );
     let viewport = Vec2::new(WIDTH as f32, HEIGHT as f32);
     let proj = Projector::new(&game.camera, viewport);
     let (units, overlay) = game.scene(Instant::now(), game.camera.eye());
@@ -111,6 +124,7 @@ fn render(gpu: &Gpu, game: &Game) -> Result<Vec<u8>> {
         view_proj: proj.view_proj,
         camera_pos: game.camera.eye(),
         contours: game.contours,
+        shadows: game.shadows,
         wireframe: false,
         units: &units,
         overlay: &overlay,

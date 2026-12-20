@@ -1,6 +1,6 @@
 # M3 — Map content
 
-**Branch:** `m3-map-content` (planning) · **Status:** M3a and M3b done; M3c started (`--opponent` flag merged early), phases 9–13 to do
+**Branch:** `m3-map-content` (planning) · **Status:** done (M3a, M3b, M3c), pending a playtest of M3c in the window
 
 M3 ships in three parts. The first two are headless, like M1a and M2a:
 
@@ -367,41 +367,83 @@ progress every 10 s, for tuning.*
 
 ### Phase 9 — glTF and instancing
 
-- [ ] `render/mesh.rs`: load `.glb` (positions, normals, vertex colors;
-  one primitive per mesh is enough), one instance buffer per mesh, a
-  shared lit shader. A material named `team` takes the instance's team
-  color.
-- [ ] Assets load from `assets/models/` next to the workspace; missing
-  files fall back to the M1 placeholder shapes with a warning.
+- [x] `render/mesh.rs`: load `.glb` with `gltf` 1.4 (no `import` feature:
+  one file, no textures), one instance buffer per mesh kind, a shared lit
+  shader. A material named `team` takes the instance's team color.
+  *Changes: every primitive of every node is merged into one triangle
+  list, with node transforms applied; color is the material's base color
+  times `COLOR_0` if present (materials export from Blender more reliably
+  than vertex colors). Feature models are built to a fixed footprint and
+  instances scale them to the sim shape, so normals use the inverse
+  transpose.*
+- [x] Assets load from `$HILLS_ASSETS`, `./assets`, or the workspace's
+  `assets/`; missing files fall back to placeholder shapes (the M1 cone
+  for units) with a warning.
 
 ### Phase 10 — the models
 
-- [ ] Per decision 6: `assets/src/*.py` and exported `.glb` for the unit,
-  two trees, a ruin wall piece and two buildings. Low-poly, flat-shaded,
-  vertex-colored, sized in meters to the sim's shapes.
-- [ ] `assets/README.md`: how to rebuild them.
+- [x] Per decision 6: `assets/src/*.py` and exported `.glb` for the unit
+  (an archer), two trees (conifer, broadleaf), a ruin wall piece and two
+  buildings (house, tower). Low-poly, flat-shaded, sized in meters to the
+  sim's shapes. *Colors are per material, not per vertex (see phase 9).
+  `assets/build.sh` rebuilds them; a test loads the committed files and
+  checks size, footprint, centering and the unit's team faces.*
+- [x] `assets/README.md`: how to rebuild them.
 
 ### Phase 11 — features, water and shadows
 
-- [ ] Features draw from the client's rebuilt `MapLayout`, tilted to the
-  terrain for small features and level for buildings.
-- [ ] Water: one plane at `water_level`, alpha-blended, darker where
-  deep (depth from the heightmap in the shader).
-- [ ] Shadow map: one directional light, fitted to the map, sampled by
-  the terrain, mesh and water shaders.
+- [x] Features draw from the client's rebuilt map
+  (`render/features.rs`), scaled from the model's footprint to the sim
+  shape. *Change: everything stands upright (tilted trees and walls
+  looked wrong); a feature sits at the lowest ground under its footprint,
+  so its uphill side is buried instead of its downhill side floating.
+  Tree kind and turn come from a hash of the position that is the same
+  for a tree and its mirror image.*
+- [x] Water (`render/water.rs`): a flat mesh at `water_level` over the
+  terrain cells that reach below it, alpha-blended after the solid
+  passes. Each vertex carries depth over the wading limit
+  (`deep_depth`), so the shader draws fords pale and see-through and deep
+  water dark and nearly opaque, with a pale shoreline.
+- [x] Shadow map (`render/shadow.rs`, `shaders/lit.wgsl`): one
+  directional light, a 4096² orthographic depth map fitted to the whole
+  map (about 8 cm of ground per texel), redrawn every frame, sampled with
+  a 3×3 filter by the terrain, mesh and water shaders. *Fitting the whole
+  map instead of the view means shadows can't shimmer as the camera
+  pans. A normal offset in the lookup, plus a small slope bias, avoids
+  striping. The debug panel has a shadows toggle.*
 
 ### Phase 12 — opponent and debug
 
 - [x] `--opponent ai|none`, default `ai`. *Done early (merged with M3b,
   for a playtest): with the AI, the client keeps only blue's connection,
   and the debug panel shows "red: AI" instead of the seat switch.*
-- [ ] The debug panel's opponent choice, taking effect at restart.
-- [ ] Path overlay toggle: the server sends the client its own units'
-  paths when `allow_debug` is on.
+- [x] The debug panel's opponent choice (AI / none) and a "Restart
+  match" button. *A changed opponent needs different seats, so that
+  restart starts a fresh embedded server (same seed and tuning, so the
+  same map) and reconnects, keeping the camera and toggles. An unchanged
+  one sends `DebugRestart` as before. Not yet tried in the window: it
+  can't be driven from a screenshot.*
+- [x] Path overlay toggle: `ClientMsg::DebugShowPaths` asks, and the
+  server sends `ServerMsg::DebugPaths` (the asking player's own units'
+  remaining waypoints) after each snapshot, only when `allow_debug` is on.
+  Protocol version 5. The client draws selected units' paths along the
+  ground. `hills --screenshot ... --paths` shows it.
 
 ### Phase 13 — finish
 
-- [ ] Measure FPS with 40 units and a full map (done-when M3c.7); note it
-  here.
-- [ ] Screenshots: a map overview and a fight at a ford. Update README
-  and this plan. CI green.
+- [x] Measure FPS with 40 units and a full map (done-when M3c.7).
+  *Debug build, `hills --battle --seed 3` against the AI for 70 s,
+  1600×900, vsync on: **59.3 FPS average, 55.8 minimum**; the slowest
+  frame's CPU time per half second averaged 5.8 ms (worst 8.2 ms). That
+  matches M2's 59.6 / 56 on this machine, where the compositor drops the
+  odd frame; the machine was also busy (load average about 8 from another
+  program). Every frame draws the whole terrain twice (shadow map and
+  scene) and all 116 features, so the view doesn't change the cost.*
+- [x] Screenshots: `m3c-overview.png` (a whole map), `m3c-ford-fight.png`
+  (a fight at a ford), `m3c-paths.png` (the path overlay). README and this
+  plan updated.
+
+*For the playtest (things screenshots can't show): shadows while panning
+and zooming; changing the opponent in the debug panel and pressing
+"Restart match"; whether units, trees and buildings read clearly at
+playing distance; a match against the AI.*
