@@ -33,6 +33,14 @@ pub struct MapParams {
     pub river_half_width: f32,
     /// Width of the bank that blends the bed into the land (meters).
     pub bank_width: f32,
+    /// Height of the top of the bank above the water (meters). Beyond the
+    /// bank the ground starts from here.
+    pub bank_height: f32,
+    /// Width of the valley floor on each side, beyond the bank (meters):
+    /// the ground eases from the bank top up to the natural terrain over
+    /// this distance, so the river runs through a broad, gentle valley and
+    /// not a canyon. 0 gives the old steep banks.
+    pub valley_width: f32,
     /// The river's centerline is `x = amplitude · sin(2π z / wavelength)`.
     pub river_amplitude: f32,
     pub river_wavelength: f32,
@@ -83,6 +91,8 @@ impl Default for MapParams {
             ford_depth: 0.4,
             river_half_width: 5.0,
             bank_width: 7.0,
+            bank_height: 0.5,
+            valley_width: 60.0,
             river_amplitude: 14.0,
             river_wavelength: 180.0,
             fords: 3,
@@ -134,6 +144,8 @@ impl MapParams {
         }
         let finite = [
             ("map.water_level", self.water_level),
+            ("map.bank_height", self.bank_height),
+            ("map.valley_width", self.valley_width),
             ("map.river_amplitude", self.river_amplitude),
             ("map.building_max_rise", self.building_max_rise),
             ("map.feature_gap", self.feature_gap),
@@ -145,6 +157,9 @@ impl MapParams {
             if !v.is_finite() {
                 return Err(format!("{name} must be finite, got {v}"));
             }
+        }
+        if self.bank_height < 0.0 || self.valley_width < 0.0 {
+            return Err("map.bank_height and map.valley_width can't be negative".into());
         }
         if self.ford_depth >= self.deep_depth {
             return Err("map.ford_depth must be below deep_depth, or fords block".into());
@@ -665,25 +680,33 @@ impl Map {
     }
 }
 
-/// The terrain with the river carved in: a flat bed blended into the land
-/// across the banks, shallow at the fords. Samples are then made exactly
-/// symmetric again.
+/// The terrain with the river carved in. Going out from the centerline:
+/// a flat bed (shallow at the fords), a short bank up to `bank_height`
+/// above the water, then a wide valley floor that eases up to the natural
+/// terrain over `valley_width`. Samples are then made exactly symmetric
+/// again.
 fn carve_river(terrain: &Terrain, params: &MapParams) -> Terrain {
     let side = terrain.side();
     let fords = params.ford_zs(terrain.extent());
     let mut heights = terrain.heights().to_vec();
+    let bank_top = params.water_level + params.bank_height;
+    let bank_end = params.river_half_width + params.bank_width;
     for z in 0..side {
         for x in 0..side {
             let p = terrain.sample_pos(x, z);
             let d = (p.x - params.river_x(p.y)).abs();
-            let land = smoothstep(
-                params.river_half_width,
-                params.river_half_width + params.bank_width,
-                d,
-            );
-            if land >= 1.0 {
+            if d >= bank_end + params.valley_width {
                 continue;
             }
+            let h = &mut heights[z * side + x];
+            // The valley floor: from the bank top (at the bank) to the
+            // natural height (at the valley's edge). Flat next to the bank.
+            let natural = if params.valley_width > 0.0 {
+                smoothstep(0.0, params.valley_width, d - bank_end)
+            } else {
+                1.0
+            };
+            let floor = bank_top + (*h - bank_top) * natural;
             // How much of a ford this point is: 1 in the middle, fading to
             // the deep bed over the ford's half-length.
             let ford = fords
@@ -698,8 +721,9 @@ fn carve_river(terrain: &Terrain, params: &MapParams) -> Terrain {
                 .fold(0.0, f32::max);
             let depth = params.river_depth + (params.ford_depth - params.river_depth) * ford;
             let bed = params.water_level - depth;
-            let h = &mut heights[z * side + x];
-            *h = bed + (*h - bed) * land;
+            // The bank: from the bed up to the valley floor.
+            let land = smoothstep(params.river_half_width, bank_end, d);
+            *h = bed + (floor - bed) * land;
         }
     }
     let len = heights.len();
