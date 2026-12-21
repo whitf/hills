@@ -1,7 +1,7 @@
 # M4 — Networking
 
 **Branch:** `m4-networking` (planning) · **Status:** decisions signed off
-2026-12-20; M4a in progress
+2026-12-20; M4a done, M4b to do
 
 M4 ships in two parts. The first is headless, like M1a, M2a and M3a/b:
 
@@ -148,55 +148,117 @@ phase 4: it may live in the server's messages instead).
 
 ### Phase 1 — encoding
 
-- [ ] Check `renet` 2 / `renet_netcode` 2 and `postcard` 1 build with our
-  Rust version and add them to `[workspace.dependencies]`.
-- [ ] `hills-proto`: `encode` / `decode` for `ClientMsg` and `ServerMsg`.
-  A compact `Snapshot` wire form (positions in centimeters, HP as an
-  integer, facing in 1/256 turns). Round-trip tests, a garbage-input
-  test, and the size test of done-when 2 on a snapshot captured from a
-  real fight.
-- [ ] Snapshots carry the last 4 ticks' events with their ticks.
-  `PROTOCOL_VERSION` 6.
+- [x] `postcard` 1.2 added to `[workspace.dependencies]` (it needs Rust
+  1.88; we're on 1.95). *The `renet` check moved to phase 2, where it's
+  first used.*
+- [x] `hills-proto`: `ClientMsg::encode` / `decode` and the same for
+  `ServerMsg` (`wire.rs`). `Snapshot` has a compact wire form: positions
+  in whole centimeters (clamped to ±327 m), facing in 1/256 turns, health
+  and damage in tenths (a living unit never rounds to 0). In-process
+  messages skip encoding and keep full precision. Tests: a round trip of
+  every variant; random bytes, truncations and flipped bytes never panic;
+  a decoded snapshot is within rounding of the original and re-encodes to
+  the same bytes. *Measured over five 20v20 fights: **largest snapshot
+  839 B, mean 304 B, about 6.1 kB/s per client** at 20 Hz (limit 1100 B).*
+- [x] Snapshots carry the last 4 ticks' events with their ticks
+  (`TimedEvent`, `EVENT_HISTORY_TICKS`); the client's snapshot buffer
+  hands each out once, tested with lost snapshots. `PROTOCOL_VERSION` 6.
 
 ### Phase 2 — `hills-net`
 
-- [ ] Channel setup, protocol id (from `PROTOCOL_VERSION` and a build
-  tag), default port.
-- [ ] `NetTransport` implements the server's `Transport`: maps renet
-  client ids to seats, reports joins and leaves.
-- [ ] `NetClient`: connect, send `ClientMsg`, poll `ServerMsg`, connection
-  state, ping/loss/byte counters.
-- [ ] The simulated bad link: wraps either end and delays, jitters and
-  drops packets from a seeded RNG, for tests.
+- [x] `renet` 2.0 and `renet_netcode` 2.0 build on our Rust version and
+  are in `[workspace.dependencies]`. Two reliable channels (one each way)
+  and an unreliable one for snapshots. `DEFAULT_PORT` 47800.
+- [x] `NetServer`: binds a socket, reports connections, messages and
+  disconnections with a reason (left, timed out, kicked, failed), sends,
+  and can `kick` a connection after a grace period so a message saying
+  why still reaches it. *Seats are not its business: `hills-server` maps
+  connections to seats in phase 3, because the `Transport` trait lives
+  there and `hills-net` must not depend on the server.*
+- [x] `NetClient`: connect, send, poll, a state with a reason fit to show
+  the player ("no answer from the server", "the server stopped
+  responding", "the server closed the connection"), and ping, loss and
+  bytes per second. Snapshots that overtake the welcome are dropped, so
+  the welcome is always first.
+- [x] `BadLink`: a UDP relay on localhost that delays, jitters and drops
+  packets from a seed. It relays datagrams, so the whole real stack runs
+  through it.
+- [x] Loopback tests over real sockets (8): messages both ways, a closed
+  client noticed at once, silent client and silent or missing server
+  time out, a dropped server tells its clients, a kicked client gets its
+  message first, stray packets ignored, and through a bad link (50 ms,
+  ±20 ms, 10% loss) every reliable message arrives in order.
+
+*Found while reading `renet_netcode`:*
+
+- *Its handshake drops a client with a different protocol id without an
+  answer, so the id is a constant and the version check is ours (a
+  refusal message in phase 3).*
+- *Unsecure mode has a fixed 15 s timeout. Ours (`NetConfig::timeout`,
+  10 s) runs on top and is the one that fires; it can be changed in one
+  place but not raised past 15 s without secure mode.*
+- *Unsecure mode doesn't check the address a client used, so a host
+  behind a forwarded port works without knowing its public address.*
 
 ### Phase 3 — the server listens
 
-- [ ] `Transport` grows `events()` (seat joined, seat left) so the server
-  can react; `LocalTransport` reports its seats as joined at start.
-- [ ] A transport that combines a local seat and remote seats (for
-  hosting).
-- [ ] `hills-server --listen <addr>`: seats in order of arrival, a third
-  client refused, a version mismatch refused with a reason
-  (`ServerMsg::Refused`).
+- [x] `Transport` grew `poll_left` (seats whose client went away),
+  `close` (end a seat's connection once what was sent has arrived) and
+  `flush`. *No "joined" event: a seat counts once its client says hello,
+  as before.*
+- [x] `NetTransport` (in `hills-server`): gives its seats to connections
+  in order of arrival and reports departures. `HostTransport` combines a
+  local seat with remote ones.
+- [x] `hills-server --listen [addr|port]`: default `0.0.0.0:47800`. A
+  client that arrives when the seats are taken is refused ("the match is
+  full"), and one with another protocol version is refused with which
+  side is older (`ServerMsg::Refused`); its seat is free again at once.
+  With `--ai b`, one remote player plays the server's AI.
+  *"A different game build" is covered by the protocol version and by
+  the map hash the client already checks; there is no separate build
+  tag.*
 
 ### Phase 4 — match start and forfeit
 
-- [ ] The server's match state: waiting for players → countdown →
-  playing → over, sent to clients (`ServerMsg::Match`). The sim doesn't
-  step until playing.
-- [ ] Forfeit on disconnect or timeout; after a match ends and both seats
-  are empty, a new match with a new seed.
-- [ ] Offline play skips waiting and countdown, so nothing changes there.
+- [x] `MatchState` (waiting → starting → playing → over), sent to clients
+  as `ServerMsg::Match` after the welcome and on every change. The sim
+  doesn't step until playing. While waiting, a newcomer gets one snapshot
+  so it can show the field.
+- [x] `MatchRules` in `ServerConfig`: wait for players, countdown,
+  forfeit on leave, rematch, linger time. Leaving or timing out
+  mid-match forfeits (`Over { forfeit: true }`; the sim's own outcome
+  stays undecided). Leaving during the countdown goes back to waiting.
+  With `rematch` (the dedicated server), once a match is over and the
+  players are gone, or 30 s have passed, a fresh match is set up on the
+  next seed. *The forfeit is the server's ruling, not a sim outcome, so
+  `hills-sim` is untouched.*
+- [x] Offline play uses `MatchRules::offline()` (the default): playing
+  from the first tick, as before.
 
 ### Phase 5 — end-to-end tests and finish
 
-- [ ] A headless client (AI picks its commands from snapshots it
-  receives, not from the server's sim) and the two full-match tests of
-  done-when 6.
-- [ ] Tests for: third client refused, wrong version refused, forfeit on
-  drop, forfeit on timeout.
-- [ ] CI runs them. Measure bandwidth and note it here. Update
-  ARCHITECTURE.md.
+- [x] Headless clients (`Bot` in `crates/server/tests/net.rs`) that know
+  only what the network sends them: they check the map hash like the
+  game does and attack-move at the enemy's centroid once a second.
+  *Not `hills-ai`: it reads orders, cooldowns and projectile targets
+  that snapshots don't carry.* Two full matches: over plain loopback as
+  fast as it goes, and at the real 20 Hz through `BadLink` (100 ms,
+  ±30 ms, 5% loss each way; damage ×4 so it takes about 30 s). Both end,
+  both clients agree with the server on the result, and each client saw
+  every death the server recorded.
+- [x] Tests for: waiting and countdown (and leaving during it), third
+  client refused, other version refused and its seat freed, forfeit on
+  leaving, forfeit on timeout, rematch on the next seed, one player
+  against the server's AI, and a host in-process against a UDP client.
+- [x] CI runs them (`cargo test --workspace`) and starts
+  `hills-server --listen`. ARCHITECTURE.md, DESIGN.md and README updated.
+  *Bandwidth through the bad link, for a bot polling far faster than a
+  game would: about 3.6 kB/s down. Up is acknowledgements, one small
+  packet per poll, so it scales with the client's frame rate; M4b's
+  readout will show the real figure.*
+
+*M4a done-when: 1–7 all met. For 7: the sim and AI are unchanged, all
+their tests pass, and offline play takes the same path as before.*
 
 ## M4b tasks (branch `m4b-net-client`)
 

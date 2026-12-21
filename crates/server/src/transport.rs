@@ -12,6 +12,18 @@ pub trait Transport: Send {
     fn poll_incoming(&mut self) -> Vec<(PlayerId, ClientMsg)>;
     /// Sends to one seat. Messages to a seat that has gone away are dropped.
     fn send(&mut self, to: PlayerId, msg: ServerMsg);
+    /// Seats whose client went away since the last call. Call it after
+    /// [`poll_incoming`](Self::poll_incoming), so a client's last messages
+    /// are handled before its departure.
+    fn poll_left(&mut self) -> Vec<PlayerId> {
+        Vec::new()
+    }
+    /// Ends a seat's connection, giving what was already sent to it a
+    /// moment to arrive. The seat is free for someone else at once, and is
+    /// not reported by [`poll_left`](Self::poll_left).
+    fn close(&mut self, _seat: PlayerId) {}
+    /// Sends what this tick queued. Call it at the end of every tick.
+    fn flush(&mut self) {}
 }
 
 /// In-process transport over `std::sync::mpsc`: messages pass as values,

@@ -5,23 +5,34 @@
 //! here; the same types travel over an in-process channel (offline / listen
 //! server) or a UDP connection (remote server).
 //!
-//! Types only so far. Encoding (`postcard`) arrives with UDP in M4.
+//! Every message has a byte form (`encode` / `decode`, in [`wire`]) for
+//! UDP. Snapshots are rounded on the wire to stay within one packet.
 //!
 //! See `docs/ARCHITECTURE.md` § Networking.
 
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
+pub mod wire;
+
 pub use hills_sim::Command;
 use hills_sim::{Event, OrderKind, Outcome, PlayerId, ProjectileId, Sim, SimConfig, Team, UnitId};
+pub use wire::DecodeError;
 
 /// Bumped whenever a message layout changes; client and server must match.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
+
+/// How many ticks of events each snapshot carries: its own and the ones
+/// before it, so an event survives the loss of up to three snapshots in a
+/// row.
+pub const EVENT_HISTORY_TICKS: u32 = 4;
 
 /// Client → server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMsg {
-    /// First message on a connection.
+    /// First message on a connection. Its layout must never change: the
+    /// server has to be able to read any version's hello to refuse it
+    /// with a reason.
     Hello {
         protocol_version: u32,
         name: String,
@@ -54,11 +65,37 @@ pub enum ServerMsg {
         config: Box<SimConfig>,
     },
     Snapshot(Snapshot),
+    /// The server won't let this client play (wrong version, match full).
+    /// The connection closes right after. `reason` is a sentence for the
+    /// player.
+    Refused {
+        reason: String,
+    },
+    /// Where the match stands. Sent after the welcome and on every change.
+    Match(MatchState),
     /// The paths this player's units are following, sent after each
     /// snapshot to players that asked with [`ClientMsg::DebugShowPaths`].
     DebugPaths {
         tick: u32,
         paths: Vec<UnitPath>,
+    },
+}
+
+/// The stages of a match, as the server runs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MatchState {
+    /// A seat is still empty. Nothing moves.
+    Waiting,
+    /// Everyone is here; the match starts in this many ticks.
+    Starting {
+        ticks: u32,
+    },
+    Playing,
+    /// Decided. With `forfeit`, the loser left the match and `outcome` is
+    /// the server's ruling; otherwise it is the sim's outcome.
+    Over {
+        outcome: Outcome,
+        forfeit: bool,
     },
 }
 
@@ -70,20 +107,31 @@ pub struct UnitPath {
     pub waypoints: Vec<Vec2>,
 }
 
-/// The visible state of the match after a tick.
+/// The visible state of the match after a tick. Complete in itself: a
+/// client that misses snapshots is never wrong about the state.
+///
+/// Its byte form is rounded (see [`wire`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "wire::WireSnapshot", into = "wire::WireSnapshot")]
 pub struct Snapshot {
     pub tick: u32,
     pub units: Vec<UnitSnapshot>,
     pub projectiles: Vec<ProjectileSnapshot>,
-    /// What happened during this tick. Each snapshot carries only its own
-    /// tick's events, so a client must see every snapshot to see every
-    /// event.
-    pub events: Vec<Event>,
+    /// What happened in the last [`EVENT_HISTORY_TICKS`] ticks, oldest
+    /// first. Events repeat from one snapshot to the next; a client acts
+    /// on each tick's events once.
+    pub events: Vec<TimedEvent>,
     pub outcome: Outcome,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// An event and the tick it happened in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimedEvent {
+    pub tick: u32,
+    pub event: Event,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct UnitSnapshot {
     pub id: UnitId,
     pub owner: PlayerId,
@@ -95,13 +143,33 @@ pub struct UnitSnapshot {
     pub order: OrderKind,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProjectileSnapshot {
     pub id: ProjectileId,
     pub owner: PlayerId,
     pub pos: Vec3,
     /// Where it will land.
     pub aim: Vec3,
+}
+
+impl ClientMsg {
+    pub fn encode(&self) -> Vec<u8> {
+        wire::encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        wire::decode(bytes)
+    }
+}
+
+impl ServerMsg {
+    pub fn encode(&self) -> Vec<u8> {
+        wire::encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        wire::decode(bytes)
+    }
 }
 
 impl Snapshot {
@@ -116,9 +184,12 @@ impl Snapshot {
         }
     }
 
+    /// The sim's state with this tick's events only; the server adds the
+    /// earlier ticks' events.
     pub fn from_sim(sim: &Sim) -> Self {
+        let tick = sim.tick();
         Self {
-            tick: sim.tick(),
+            tick,
             units: sim
                 .units()
                 .iter()
@@ -141,7 +212,11 @@ impl Snapshot {
                     aim: p.aim,
                 })
                 .collect(),
-            events: sim.events().to_vec(),
+            events: sim
+                .events()
+                .iter()
+                .map(|&event| TimedEvent { tick, event })
+                .collect(),
             outcome: sim.outcome(),
         }
     }

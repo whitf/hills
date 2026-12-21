@@ -221,7 +221,15 @@ impl SnapshotBuffer {
                 break;
             }
             if through.is_none_or(|e| s.tick > e) {
-                view.events.extend_from_slice(&s.events);
+                // A snapshot repeats earlier ticks' events (in case their
+                // own snapshots were lost); take only the ones not yet
+                // handed out.
+                view.events.extend(
+                    s.events
+                        .iter()
+                        .filter(|e| newest_passed.is_none_or(|p| e.tick > p))
+                        .map(|e| e.event),
+                );
                 newest_passed = Some(s.tick);
             }
         }
@@ -291,7 +299,7 @@ pub fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hills_proto::UnitSnapshot;
+    use hills_proto::{TimedEvent, UnitSnapshot};
     use std::f32::consts::PI;
 
     fn snap(tick: u32, x: f32, facing: f32) -> Snapshot {
@@ -430,13 +438,36 @@ mod tests {
         }
     }
 
+    fn timed(tick: u32) -> TimedEvent {
+        TimedEvent {
+            tick,
+            event: died(tick),
+        }
+    }
+
+    #[test]
+    fn repeated_events_are_handed_out_once_and_cover_lost_snapshots() {
+        let t0 = Instant::now();
+        let mut buf = SnapshotBuffer::new(ClockParams::default());
+        // Every snapshot carries its own event and the three before it.
+        // Ticks 3 and 4 never arrive.
+        for tick in (0..8u32).filter(|t| ![3, 4].contains(t)) {
+            let mut s = snap(tick, 0.0, 0.0);
+            s.events.extend((tick.saturating_sub(3)..=tick).map(timed));
+            buf.push(s, t0 + ms(50.0 * tick as f64));
+        }
+        let v = buf.sample(t0 + ms(2000.0));
+        assert_eq!(v.events, (0..8).map(died).collect::<Vec<_>>());
+        assert!(buf.sample(t0 + ms(2100.0)).events.is_empty());
+    }
+
     #[test]
     fn events_are_handed_out_once_when_render_time_passes_them() {
         let t0 = Instant::now();
         let mut buf = SnapshotBuffer::new(ClockParams::default());
         for tick in 0..10 {
             let mut s = snap(tick, 0.0, 0.0);
-            s.events.push(died(tick));
+            s.events.push(timed(tick));
             buf.push(s, t0 + ms(50.0 * tick as f64));
         }
         // Render tick 7.5: events of ticks 0..=7, in order.
@@ -450,7 +481,7 @@ mod tests {
 
         // A clock snap moves render time backward; nothing repeats.
         let mut s = snap(10, 0.0, 0.0);
-        s.events.push(died(10));
+        s.events.push(timed(10));
         buf.push(s, t0 + ms(5000.0));
         assert_eq!(buf.snaps, 2);
         let v = buf.sample(t0 + ms(5000.0));

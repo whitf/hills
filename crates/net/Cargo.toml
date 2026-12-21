@@ -1,0 +1,20 @@
+[package]
+name = "hills-net"
+description = "UDP networking for hills: the server's transport and the client's connection."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hills-proto.workspace = true
+renet.workspace = true
+renet_netcode.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+hills-sim.workspace = true
+
+[lints]
+workspace = true

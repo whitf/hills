@@ -113,7 +113,7 @@ fn hello_move_and_arrive() {
 }
 
 #[test]
-fn wrong_protocol_version_is_ignored() {
+fn wrong_protocol_version_is_refused_with_a_reason() {
     let (transport, conns) = LocalTransport::new(&[PlayerId(0)]);
     let mut server = Server::new(ServerConfig::default(), transport);
     conns[0]
@@ -122,6 +122,13 @@ fn wrong_protocol_version_is_ignored() {
             name: "old".into(),
         })
         .unwrap();
+    server.tick();
+    let msgs = drain(&conns[0]);
+    let [ServerMsg::Refused { reason }] = &msgs[..] else {
+        panic!("expected one refusal, got {msgs:?}");
+    };
+    assert!(reason.contains("newer than the server"), "{reason}");
+    // And no snapshots follow.
     server.tick();
     assert!(drain(&conns[0]).is_empty());
 }
@@ -184,7 +191,10 @@ fn a_fight_shows_up_in_snapshots() {
             };
             saw_projectile |= !s.projectiles.is_empty();
             saw_damage |= s.units.iter().any(|u| u.hp < 100.0);
-            saw_hit |= s.events.iter().any(|e| matches!(e, Event::Hit { .. }));
+            saw_hit |= s
+                .events
+                .iter()
+                .any(|e| matches!(e.event, Event::Hit { .. }));
         }
         drain(&conns[1]);
         if saw_projectile && saw_damage && saw_hit {

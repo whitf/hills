@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/sim", "crates/proto", "crates/ai", "crates/server", "crates/client"]
+members = [
+    "crates/sim",
+    "crates/proto",
+    "crates/net",
+    "crates/ai",
+    "crates/server",
+    "crates/client",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,11 +21,17 @@ publish = false
 [workspace.dependencies]
 hills-sim = { path = "crates/sim" }
 hills-proto = { path = "crates/proto" }
+hills-net = { path = "crates/net" }
 hills-ai = { path = "crates/ai" }
 hills-server = { path = "crates/server" }
 
 glam = { version = "0.34", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+
+# Networking (hills-net only).
+renet = "2"
+renet_netcode = "2"
 noise = "0.9"
 # No thread_rng or OS entropy: the sim must only use seeded RNGs.
 rand = { version = "0.10", default-features = false, features = ["std"] }

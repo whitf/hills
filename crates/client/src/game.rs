@@ -149,7 +149,12 @@ impl Game {
                     match msg {
                         ServerMsg::Welcome { .. } => welcomes[i] = Some(msg),
                         ServerMsg::Snapshot(s) if i == 0 => early.push(s),
-                        ServerMsg::Snapshot(_) | ServerMsg::DebugPaths { .. } => {}
+                        // Offline, the match is always playing (M4b reads
+                        // these for network matches).
+                        ServerMsg::Snapshot(_)
+                        | ServerMsg::DebugPaths { .. }
+                        | ServerMsg::Refused { .. }
+                        | ServerMsg::Match(_) => {}
                     }
                 }
             }

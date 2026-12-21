@@ -16,7 +16,7 @@ server-authoritative.
 ```sh
 cargo run -p hills-client                # game
 cargo run -p hills-client -- --battle    # game, your army already charging
-cargo run -p hills-server                # dedicated server
+cargo run -p hills-server -- --listen     # dedicated server on UDP port 47800
 cargo run -p hills-server -- --battle    # headless 20v20, prints the result
 cargo test --workspace
 

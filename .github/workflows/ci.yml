@@ -21,6 +21,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo run -p hills-server -- --ticks 20
+      - run: cargo run -p hills-server -- --listen 127.0.0.1:0 --ticks 20
       - run: cargo run -p hills-server -- --battle --ticks 6000
       - run: cargo run -p hills-server -- --battle --ai a,b --ticks 6000
       - run: cargo run -p hills-server -- --battle --ai a --ticks 6000
