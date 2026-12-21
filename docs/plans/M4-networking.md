@@ -1,7 +1,7 @@
 # M4 — Networking
 
-**Branch:** `m4-networking` (planning) · **Status:** draft, decisions
-pending sign-off
+**Branch:** `m4-networking` (planning) · **Status:** decisions signed off
+2026-12-20; M4a in progress
 
 M4 ships in two parts. The first is headless, like M1a, M2a and M3a/b:
 
@@ -73,7 +73,7 @@ RTS-style: latency shows as a short delay before units react). Delta
 compression. Replays. A lobby with chat, map choice or ready buttons: M5's
 match flow.
 
-## Decisions (proposed; need sign-off before M4a starts)
+## Decisions (signed off 2026-12-20)
 
 1. **`renet` 2 over UDP, with `renet_netcode`**, as ARCHITECTURE.md
    already says. It gives connection handshakes, timeouts, and reliable
@@ -108,7 +108,9 @@ match flow.
    full lobby is M5.
 8. **A disconnect is a forfeit.** If a player's connection drops or times
    out (10 s without a packet), the other player wins. No rejoining in
-   M4.
+   M4. *The user accepted this for now and wants the disconnect
+   rules rebalanced later (grace period, rejoining, what a drop costs),
+   so keep the timeout and the forfeit rule in config and in one place.*
 9. **Hosting is a server thread inside the game**, as offline play is
    now: the host's own seat stays on the in-process channel (no encoding,
    no delay), the joiner's seat is on UDP. The host has a small
