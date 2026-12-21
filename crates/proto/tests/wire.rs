@@ -4,8 +4,9 @@
 
 use glam::{Vec2, Vec3};
 use hills_proto::{
-    ClientMsg, Command, EVENT_HISTORY_TICKS, MatchState, PROTOCOL_VERSION, ProjectileSnapshot,
-    ServerMsg, Snapshot, TimedEvent, UnitPath, UnitSnapshot,
+    ClientMsg, Command, EVENT_HISTORY_TICKS, EndReason, MatchState, PROTOCOL_VERSION,
+    ProjectileSnapshot, Roster, SeatInfo, SeatStatus, ServerMsg, Snapshot, TimedEvent, UnitPath,
+    UnitSnapshot,
 };
 use hills_sim::{Event, OrderKind, Outcome, PlayerId, ProjectileId, Sim, SimConfig, Team, UnitId};
 
@@ -45,6 +46,9 @@ fn client_msgs() -> Vec<ClientMsg> {
         ClientMsg::DebugSetConfig(Box::default()),
         ClientMsg::DebugRestart,
         ClientMsg::DebugShowPaths(true),
+        ClientMsg::Ready(true),
+        ClientMsg::Reroll,
+        ClientMsg::Rematch(false),
     ]
 }
 
@@ -106,6 +110,7 @@ fn exact_snapshot() -> Snapshot {
             },
         ],
         outcome: Outcome::Won(Team::B),
+        ticks_left: Some(9599),
     }
 }
 
@@ -124,11 +129,29 @@ fn server_msgs() -> Vec<ServerMsg> {
             reason: "the match is full".into(),
         },
         ServerMsg::Match(MatchState::Waiting),
+        ServerMsg::Match(MatchState::Lobby),
+        ServerMsg::Roster(Roster::default()),
+        ServerMsg::Roster(Roster {
+            seats: [
+                SeatInfo {
+                    status: SeatStatus::Away { ticks_left: 600 },
+                    name: "blue ünit".into(),
+                    ready: true,
+                    rematch: false,
+                },
+                SeatInfo {
+                    status: SeatStatus::Ai,
+                    name: String::new(),
+                    ready: false,
+                    rematch: true,
+                },
+            ],
+        }),
         ServerMsg::Match(MatchState::Starting { ticks: 60 }),
         ServerMsg::Match(MatchState::Playing),
         ServerMsg::Match(MatchState::Over {
             outcome: Outcome::Won(Team::A),
-            forfeit: true,
+            reason: EndReason::TimeUp,
         }),
         ServerMsg::DebugPaths {
             tick: 77,
@@ -138,6 +161,17 @@ fn server_msgs() -> Vec<ServerMsg> {
             }],
         },
     ]
+}
+
+/// `ClientMsg::Hello` must stay readable by every later server, so it can
+/// refuse an old client with a reason. These bytes must never change.
+#[test]
+fn hello_keeps_its_layout() {
+    let hello = ClientMsg::Hello {
+        protocol_version: 7,
+        name: "ab".into(),
+    };
+    assert_eq!(hello.encode(), [0, 7, 2, b'a', b'b']);
 }
 
 #[test]

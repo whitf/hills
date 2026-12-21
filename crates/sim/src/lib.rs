@@ -31,7 +31,9 @@ pub use ids::{PlayerId, Team, UnitId};
 pub use map::{Feature, FeatureKind, Ground, Map, MapParams, Shape};
 pub use projectile::{Event, Outcome, Projectile, ProjectileId};
 pub use sim::Sim;
-pub use stats::{CombatTuning, MovementTuning, SimConfig, SlopeTuning, SpawnParams, UnitStats};
+pub use stats::{
+    CombatTuning, MatchLimits, MovementTuning, SimConfig, SlopeTuning, SpawnParams, UnitStats,
+};
 pub use terrain::{Terrain, TerrainParams};
 pub use unit::{Order, OrderKind, Unit};
 

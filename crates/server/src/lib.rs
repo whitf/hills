@@ -22,10 +22,10 @@ use hills_sim::PlayerId;
 
 pub use hills_ai::AiConfig;
 pub use hills_net::{DEFAULT_PORT, NetConfig, NetServer};
-pub use hills_proto::MatchState;
+pub use hills_proto::{EndReason, MatchState, Roster, SeatInfo, SeatStatus};
 pub use net_transport::{HostTransport, NetTransport};
 pub use server::{MatchRules, RunStats, Seat, Server, ServerConfig};
-pub use transport::{Disconnected, LocalConnection, LocalTransport, Transport};
+pub use transport::{Departure, Disconnected, LocalConnection, LocalTransport, Transport};
 
 /// The seats of an offline match: both players are local.
 pub const OFFLINE_SEATS: [PlayerId; 2] = [PlayerId(0), PlayerId(1)];

@@ -83,7 +83,15 @@ pub enum Opponent {
 
 /// Starts an embedded server for an offline match and connects to it.
 /// With an AI opponent the game holds only blue's seat.
-fn start_match(seed: u64, opponent: Opponent, sim: SimConfig) -> Result<(EmbeddedServer, Game)> {
+fn start_match(
+    seed: u64,
+    opponent: Opponent,
+    mut sim: SimConfig,
+) -> Result<(EmbeddedServer, Game)> {
+    if opponent == Opponent::None {
+        // The sandbox is for trying things out: no clock.
+        sim.limits.time_limit = 0.0;
+    }
     let mut server = spawn_embedded(ServerConfig {
         seed,
         sim,
@@ -760,8 +768,8 @@ impl Running {
                 tuned = tuning.show(&ctx, &game.config);
             }
             match result {
-                Some((outcome, forfeit)) => {
-                    match debug_ui::match_over(&ctx, outcome, forfeit, my_team, offline) {
+                Some((outcome, reason)) => {
+                    match debug_ui::match_over(&ctx, outcome, reason, my_team, offline) {
                         OverChoice::Restart => restart = true,
                         OverChoice::Leave => leave = true,
                         OverChoice::None => {}

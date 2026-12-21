@@ -20,7 +20,7 @@ use hills_sim::{Event, OrderKind, Outcome, PlayerId, ProjectileId, Sim, SimConfi
 pub use wire::DecodeError;
 
 /// Bumped whenever a message layout changes; client and server must match.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// How many ticks of events each snapshot carries: its own and the ones
 /// before it, so an event survives the loss of up to three snapshots in a
@@ -46,12 +46,25 @@ pub enum ClientMsg {
     DebugRestart,
     /// Turn [`ServerMsg::DebugPaths`] on or off for this player. Debug only.
     DebugShowPaths(bool),
+    /// Before the match: I'm ready (or not, after all). The countdown runs
+    /// once every player is.
+    Ready(bool),
+    /// Before the match: draw another map. Only the blue player may; it
+    /// answers with a new [`ServerMsg::Welcome`] and nobody is ready any
+    /// more.
+    Reroll,
+    /// After the match: I'd play another (or not, after all). When every
+    /// player would, the next match is set up; see [`ServerMsg::Welcome`].
+    Rematch(bool),
 }
 
 /// Server → client.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ServerMsg {
-    /// Reply to [`ClientMsg::Hello`]. The client regenerates the map with
+    /// Reply to [`ClientMsg::Hello`], and sent again whenever a new match
+    /// is set up (a re-rolled map, a rematch): everything from the match
+    /// before is void, and `player` and `team` may have changed, since a
+    /// rematch swaps sides. The client regenerates the map with
     /// [`hills_sim::Map::generate`] from `map_seed` and the terrain and map
     /// sections of `config`, and must get `map_hash`
     /// ([`hills_sim::Map::content_hash`]); a mismatch is fatal.
@@ -73,6 +86,8 @@ pub enum ServerMsg {
     },
     /// Where the match stands. Sent after the welcome and on every change.
     Match(MatchState),
+    /// Who is in the match. Sent after the welcome and on every change.
+    Roster(Roster),
     /// The paths this player's units are following, sent after each
     /// snapshot to players that asked with [`ClientMsg::DebugShowPaths`].
     DebugPaths {
@@ -86,17 +101,67 @@ pub enum ServerMsg {
 pub enum MatchState {
     /// A seat is still empty. Nothing moves.
     Waiting,
-    /// Everyone is here; the match starts in this many ticks.
+    /// Everyone is here, but not everyone is ready. Nothing moves.
+    Lobby,
+    /// Everyone is ready; the match starts in this many ticks.
     Starting {
         ticks: u32,
     },
     Playing,
-    /// Decided. With `forfeit`, the loser left the match and `outcome` is
-    /// the server's ruling; otherwise it is the sim's outcome.
+    /// Decided. After a forfeit `outcome` is the server's ruling;
+    /// otherwise it is the sim's outcome.
     Over {
         outcome: Outcome,
-        forfeit: bool,
+        reason: EndReason,
     },
+}
+
+/// Why a match ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EndReason {
+    /// A side lost its last unit (or both did at once).
+    WipedOut,
+    /// Time ran out; the side with more total HP won.
+    TimeUp,
+    /// The loser left, or dropped out and didn't come back in time.
+    Forfeit,
+}
+
+/// The two seats, team A's first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Roster {
+    pub seats: [SeatInfo; 2],
+}
+
+impl Roster {
+    pub fn seat(&self, team: Team) -> &SeatInfo {
+        &self.seats[team.player().0 as usize]
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatInfo {
+    pub status: SeatStatus,
+    /// The name its player gave. Empty for an empty or AI seat.
+    pub name: String,
+    /// Before the match: ready to start.
+    pub ready: bool,
+    /// After the match: would play another.
+    pub rematch: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeatStatus {
+    /// Nobody has it.
+    #[default]
+    Empty,
+    /// Its player is connected.
+    Here,
+    /// Its player dropped out mid-match and forfeits unless back within
+    /// this many ticks (as of this message; count down from it).
+    Away { ticks_left: u32 },
+    /// The server's AI plays it.
+    Ai,
 }
 
 /// Where one unit is headed: its remaining waypoints, next one first, ending
@@ -122,6 +187,8 @@ pub struct Snapshot {
     /// on each tick's events once.
     pub events: Vec<TimedEvent>,
     pub outcome: Outcome,
+    /// Ticks left on the match clock, if there is a time limit.
+    pub ticks_left: Option<u32>,
 }
 
 /// An event and the tick it happened in.
@@ -181,6 +248,7 @@ impl Snapshot {
             projectiles: Vec::new(),
             events: Vec::new(),
             outcome: Outcome::Ongoing,
+            ticks_left: None,
         }
     }
 
@@ -218,6 +286,7 @@ impl Snapshot {
                 .map(|&event| TimedEvent { tick, event })
                 .collect(),
             outcome: sim.outcome(),
+            ticks_left: sim.ticks_left(),
         }
     }
 }

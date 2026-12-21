@@ -17,6 +17,29 @@ pub struct SimConfig {
     pub spawn: SpawnParams,
     pub terrain: TerrainParams,
     pub map: MapParams,
+    pub limits: MatchLimits,
+}
+
+/// What ends a match besides a wipe-out (DESIGN.md, "Deathmatch").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MatchLimits {
+    /// Seconds a match may last. When they are up, the side with more
+    /// total HP wins, and equal HP is a draw. 0: no limit.
+    pub time_limit: f32,
+}
+
+impl Default for MatchLimits {
+    fn default() -> Self {
+        Self { time_limit: 480.0 }
+    }
+}
+
+impl MatchLimits {
+    /// The time limit in ticks, if there is one.
+    pub fn time_limit_ticks(&self) -> Option<u32> {
+        let ticks = (self.time_limit * crate::TICK_HZ as f32).round() as u32;
+        (ticks > 0).then_some(ticks)
+    }
 }
 
 /// The single stat block shared by all units.
@@ -227,6 +250,7 @@ impl SimConfig {
                 "combat.max_elevation_bonus",
                 self.combat.max_elevation_bonus,
             ),
+            ("limits.time_limit", self.limits.time_limit),
             ("combat.muzzle_height", self.combat.muzzle_height),
             ("combat.aim_height", self.combat.aim_height),
         ];

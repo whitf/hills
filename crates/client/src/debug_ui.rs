@@ -2,6 +2,7 @@
 
 use glam::Vec3;
 use hills_net::NetStats;
+use hills_proto::EndReason;
 use hills_sim::{Outcome, SimConfig, Team};
 
 use crate::app::Opponent;
@@ -323,12 +324,11 @@ fn team_name(team: Team) -> &'static str {
     }
 }
 
-/// The match-over banner. `forfeit`: the loser left the match. Offering
-/// "Restart" only makes sense offline.
+/// The match-over banner. Offering "Restart" only makes sense offline.
 pub fn match_over(
     ctx: &egui::Context,
     outcome: Outcome,
-    forfeit: bool,
+    reason: EndReason,
     me: Option<Team>,
     can_restart: bool,
 ) -> OverChoice {
@@ -351,8 +351,17 @@ pub fn match_over(
         .resizable(false)
         .show(ctx, |ui| {
             ui.heading(text);
-            if let (true, Outcome::Won(team)) = (forfeit, outcome) {
-                ui.label(format!("{} left the match.", team_name(team.opponent())));
+            match (reason, outcome) {
+                (EndReason::Forfeit, Outcome::Won(team)) => {
+                    ui.label(format!("{} left the match.", team_name(team.opponent())));
+                }
+                (EndReason::TimeUp, Outcome::Won(_)) => {
+                    ui.label("Time is up. The army with more health left wins.");
+                }
+                (EndReason::TimeUp, _) => {
+                    ui.label("Time is up, with both armies equally healthy.");
+                }
+                _ => {}
             }
             ui.horizontal(|ui| {
                 if can_restart && ui.button("Restart").clicked() {

@@ -394,3 +394,50 @@ fn paths_are_sent_only_when_asked_for_and_allowed() {
         assert!(paths(&conns[0]).is_empty());
     }
 }
+
+#[test]
+fn a_rematch_against_the_ai_is_a_new_match_on_the_same_side() {
+    use hills_proto::{EndReason, MatchState};
+    use hills_server::{AiConfig, Seat};
+    use hills_sim::Outcome;
+
+    let (transport, conns) = LocalTransport::new(&[PlayerId(0)]);
+    let mut config = ServerConfig {
+        seed: 6,
+        seats: [Seat::Human, Seat::Ai(AiConfig::default())],
+        ..ServerConfig::default()
+    };
+    config.sim.limits.time_limit = 1.0;
+    let mut server = Server::new(config, transport);
+    hello(&conns[0]);
+    for _ in 0..25 {
+        server.tick();
+    }
+    let over = MatchState::Over {
+        outcome: Outcome::Draw,
+        reason: EndReason::TimeUp,
+    };
+    assert_eq!(server.match_state(), over);
+    let msgs = drain(&conns[0]);
+    assert!(msgs.contains(&ServerMsg::Match(over)));
+    assert_eq!(last_snapshot(&msgs).ticks_left, Some(0));
+
+    conns[0].send(ClientMsg::Rematch(true)).unwrap();
+    // Asked in tick 1, set up in tick 2, played from then on.
+    for _ in 0..4 {
+        server.tick();
+    }
+    let msgs = drain(&conns[0]);
+    let welcome = msgs
+        .iter()
+        .find_map(|m| match m {
+            ServerMsg::Welcome { team, map_seed, .. } => Some((*team, *map_seed)),
+            _ => None,
+        })
+        .expect("a welcome to the new match");
+    assert_eq!(welcome, (Team::A, 7));
+    assert!(msgs.contains(&ServerMsg::Match(MatchState::Playing)));
+    assert_eq!(server.sim().seed(), 7);
+    assert!(server.sim().tick() < 5);
+    assert_eq!(last_snapshot(&msgs).tick, server.sim().tick());
+}

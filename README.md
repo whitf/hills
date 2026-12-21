@@ -53,8 +53,10 @@ hills --host [port]        # you play blue; waits for the other player
 hills --join <address>     # you play red; address is a name or IP, port optional
 ```
 
-The match starts with a 3 s countdown once both players are in. A player
-who leaves, or whose connection is silent for 10 s, forfeits.
+The match starts with a 3 s countdown once both players are in and ready.
+It lasts at most 8 minutes; then the army with more health left wins. A
+player who quits forfeits. A player whose connection drops has 30 s to
+join again before forfeiting.
 
 - The host's game shows the address to give the other player. Both
   computers must reach each other: the same LAN, a VPN, or a forwarded

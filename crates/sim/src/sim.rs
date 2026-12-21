@@ -36,6 +36,10 @@ pub struct Sim {
     /// Events of the last step.
     events: Vec<Event>,
     outcome: Outcome,
+    /// The tick the current round began at (restarts keep the tick going).
+    round_start: u32,
+    /// The outcome was decided by the time limit.
+    timed_out: bool,
     /// Number of restarts. Unit ids of a restarted match use it as their
     /// generation, so ids from an earlier round never match.
     round: u32,
@@ -96,6 +100,8 @@ impl Sim {
             next_projectile: 0,
             events: Vec::new(),
             outcome: Outcome::Ongoing,
+            round_start: 0,
+            timed_out: false,
             round: 0,
             rng: ChaCha8Rng::seed_from_u64(seed),
         }
@@ -109,6 +115,8 @@ impl Sim {
         self.projectiles.clear();
         self.events.clear();
         self.outcome = Outcome::Ongoing;
+        self.round_start = self.tick;
+        self.timed_out = false;
         self.rng = ChaCha8Rng::seed_from_u64(self.seed);
         self.spawn_armies(crate::UNITS_PER_SIDE);
     }
@@ -200,6 +208,33 @@ impl Sim {
 
     pub fn outcome(&self) -> Outcome {
         self.outcome
+    }
+
+    /// Whether the outcome was decided by the time limit (and not by a
+    /// wipe-out).
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
+    }
+
+    /// The tick the current round began at.
+    pub fn round_start(&self) -> u32 {
+        self.round_start
+    }
+
+    /// Ticks left on the match clock, if there is a time limit.
+    pub fn ticks_left(&self) -> Option<u32> {
+        let limit = self.config.limits.time_limit_ticks()?;
+        Some(limit.saturating_sub(self.tick - self.round_start))
+    }
+
+    /// A team's living units' HP, added up. Decides a match that runs out
+    /// of time.
+    pub fn total_hp(&self, team: Team) -> f32 {
+        self.units
+            .iter()
+            .filter(|u| u.owner == team.player())
+            .map(|u| u.hp)
+            .sum()
     }
 
     /// Replaces the tuning between ticks (the live tuning UI). The terrain
@@ -330,7 +365,8 @@ impl Sim {
     ///    target is now.
     /// 6. Projectiles fly and land, hitting or missing.
     /// 7. The dead are removed.
-    /// 8. The outcome is checked. Once decided, steps only advance the tick.
+    /// 8. The outcome is checked: a wipe-out, or the time limit (more total
+    ///    HP wins). Once decided, steps only advance the tick.
     pub fn step(&mut self) {
         self.tick += 1;
         self.events.clear();
@@ -461,6 +497,17 @@ impl Sim {
             (false, true) => Outcome::Won(Team::B),
             (false, false) => Outcome::Draw,
         };
+        if self.outcome == Outcome::Ongoing && self.ticks_left() == Some(0) {
+            let (a, b) = (self.total_hp(Team::A), self.total_hp(Team::B));
+            self.timed_out = true;
+            self.outcome = if a > b {
+                Outcome::Won(Team::A)
+            } else if b > a {
+                Outcome::Won(Team::B)
+            } else {
+                Outcome::Draw
+            };
+        }
     }
 
     /// What unit `i` does this tick (step 2 of [`Sim::step`]). May turn an

@@ -12,18 +12,31 @@ pub trait Transport: Send {
     fn poll_incoming(&mut self) -> Vec<(PlayerId, ClientMsg)>;
     /// Sends to one seat. Messages to a seat that has gone away are dropped.
     fn send(&mut self, to: PlayerId, msg: ServerMsg);
-    /// Seats whose client went away since the last call. Call it after
-    /// [`poll_incoming`](Self::poll_incoming), so a client's last messages
-    /// are handled before its departure.
-    fn poll_left(&mut self) -> Vec<PlayerId> {
+    /// Seats whose client went away since the last call, and how. Call it
+    /// after [`poll_incoming`](Self::poll_incoming), so a client's last
+    /// messages are handled before its departure.
+    fn poll_left(&mut self) -> Vec<(PlayerId, Departure)> {
         Vec::new()
     }
+    /// Keeps a seat whose client dropped out for that client: while
+    /// reserved, only a connection from the address that last held it gets
+    /// it. Seats are not reserved to begin with.
+    fn reserve(&mut self, _seat: PlayerId, _reserved: bool) {}
     /// Ends a seat's connection, giving what was already sent to it a
     /// moment to arrive. The seat is free for someone else at once, and is
     /// not reported by [`poll_left`](Self::poll_left).
     fn close(&mut self, _seat: PlayerId) {}
     /// Sends what this tick queued. Call it at the end of every tick.
     fn flush(&mut self) {}
+}
+
+/// How a client went away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Departure {
+    /// It said goodbye: the player quit.
+    Left,
+    /// Its connection went silent or failed. The player may be back.
+    Dropped,
 }
 
 /// In-process transport over `std::sync::mpsc`: messages pass as values,

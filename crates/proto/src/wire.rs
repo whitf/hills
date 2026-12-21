@@ -55,6 +55,7 @@ pub(crate) struct WireSnapshot {
     projectiles: Vec<WireProjectile>,
     events: Vec<WireEvent>,
     outcome: Outcome,
+    ticks_left: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -209,6 +210,7 @@ impl From<Snapshot> for WireSnapshot {
                 })
                 .collect(),
             outcome: s.outcome,
+            ticks_left: s.ticks_left,
         }
     }
 }
@@ -264,6 +266,7 @@ impl From<WireSnapshot> for Snapshot {
                 })
                 .collect(),
             outcome: w.outcome,
+            ticks_left: w.ticks_left,
         }
     }
 }

@@ -50,6 +50,7 @@ pub enum Event {
 pub enum Outcome {
     Ongoing,
     Won(Team),
-    /// Both sides lost their last units in the same tick.
+    /// Both sides lost their last units in the same tick, or time ran out
+    /// with their total HP equal.
     Draw,
 }
