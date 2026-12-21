@@ -225,8 +225,8 @@ fn render(gpu: &Gpu, game: &Game, ui: Option<UiShot>) -> Result<Vec<u8>> {
         // Twice, seconds apart: windows find their size on the first pass
         // and have finished fading in by the second. The first pass's
         // textures (the font atlas) still count.
-        let first = ctx.run_ui(input(0.0), |u| ui.draw(u.ctx()));
-        let output = ctx.run_ui(input(5.0), |u| ui.draw(u.ctx()));
+        let mut first = ctx.run_ui(input(0.0), |u| ui.draw(u.ctx()));
+        let mut output = ctx.run_ui(input(5.0), |u| ui.draw(u.ctx()));
         let jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
         let mut egui_renderer = egui_wgpu::Renderer::new(
             device,
@@ -236,11 +236,15 @@ fn render(gpu: &Gpu, game: &Game, ui: Option<UiShot>) -> Result<Vec<u8>> {
                 ..Default::default()
             },
         );
-        let sets = [&first.textures_delta.set, &output.textures_delta.set];
-        for (id, deltas) in sets.into_iter().flatten() {
-            for delta in deltas {
-                egui_renderer.update_texture(device, &gpu.queue, *id, delta);
+        // egui panics if texture deltas are dropped unapplied, so drain
+        // them. Nothing is painted after this frame, so frees are moot.
+        for delta in [&mut first.textures_delta, &mut output.textures_delta] {
+            for (id, images) in delta.set.drain() {
+                for image in images {
+                    egui_renderer.update_texture(device, &gpu.queue, id, &image);
+                }
             }
+            delta.free.clear();
         }
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [WIDTH, HEIGHT],

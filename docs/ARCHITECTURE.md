@@ -107,7 +107,13 @@ Server ──(Snapshot: tick, unit states, projectiles, events)─────�
 - Everything else (commands, welcome, refusal, match state) is reliable
   and ordered.
 - The client renders roughly 100 ms (2 ticks) in the past, interpolating
-  between the two snapshots that bracket render time.
+  between the two snapshots that bracket render time. In a network match
+  the delay adapts (`ClockParams::networked` in the client's `net.rs`): it
+  grows, up to 250 ms, while snapshots arrive late or go missing, and
+  shrinks back to 100 ms on a clean link. It changes slowly (10% of real
+  time growing, 2% shrinking) so the change in speed on screen isn't
+  noticeable. On a simulated link with 100 ms delay, ±30 ms jitter and 5%
+  loss it settles near 170 ms.
 - No client-side prediction of unit movement at first. RTS commands tolerate
   latency. Immediate feedback comes from local effects such as the move-order
   marker, selection and the command acknowledgement sound.
@@ -142,9 +148,11 @@ One `Transport` trait in `hills-server` with two implementations:
 | `NetTransport` | remote clients (dedicated server, or the joining player in listen-server mode) | `renet` over UDP; messages encoded with `postcard` |
 | `HostTransport` | a listen server | the host's seat on a `LocalTransport`, the other on a `NetTransport` |
 
-The client always talks to "a server" through this interface, so offline,
-host and join take the same code path. Offline mode is a server with two
-local seats (or one local seat and an AI seat).
+The client's side of these is `Connection` (`conn.rs`): a
+`LocalConnection` to a server in the same process, or a `NetClient` over
+UDP. The game sends and receives through it without knowing which, so
+offline, host and join take the same code path. Offline mode is a server
+with two local seats (or one local seat and an AI seat).
 
 ### Server modes
 
@@ -157,6 +165,23 @@ local seats (or one local seat and an AI seat).
 ## Client
 
 - `winit` event loop, `wgpu` renderer, `egui` for UI and debug panels.
+- The window (`app.rs`) shows one of three things: the start menu, a
+  connecting screen while a join is in progress (`PendingJoin`, polled
+  each frame so the window never blocks on the network), or a match (a
+  `Session`: the `Game`, its renderer and, when offline or hosting, the
+  embedded server). `--offline`, `--host` and `--join` skip the menu.
+- `Game` (`game.rs`) holds everything about a match that doesn't need a
+  window: the `Connection`, the snapshot buffer, camera and selection.
+  It takes "my team" from the seat the server gave it, never assuming
+  blue, and follows the server's `MatchState` for the waiting, countdown
+  and match-over banners. A lost connection comes back from `Game::poll`
+  as an error with a reason fit to show, and the window returns to the
+  menu with it.
+- Tuning, restart, path drawing and seat switching are debug tools for
+  offline play. They are hidden in network matches, where the server
+  ignores them anyway (`ServerConfig::allow_debug`).
+- `hills --screenshot` renders a scene or a UI screen (`--ui`) to a PNG
+  without a window, for checking visuals from scripts.
 - Renderer, kept small on purpose:
   - Terrain: one heightmap mesh, vertex normals, slope/elevation tinting and
     contour lines in the fragment shader.
