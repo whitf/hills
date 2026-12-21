@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 
 use hills_ai::{Ai, AiConfig};
 use hills_proto::{
-    ClientMsg, Command, EVENT_HISTORY_TICKS, MatchState, PROTOCOL_VERSION, ServerMsg, Snapshot,
-    TimedEvent, UnitPath,
+    ClientMsg, Command, EVENT_HISTORY_TICKS, EndReason, MatchState, PROTOCOL_VERSION, Roster,
+    SeatInfo, SeatStatus, ServerMsg, Snapshot, TimedEvent, UnitPath,
 };
 use hills_sim::{Outcome, PlayerId, Sim, SimConfig, TICK_HZ, Team};
 
-use crate::transport::Transport;
+use crate::transport::{Departure, Transport};
 
 /// Who plays a team.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,18 +26,25 @@ pub enum Seat {
 /// silent connection counts as alive is `hills_net::NetConfig::timeout`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatchRules {
-    /// Hold the match until every human seat has a player. Off for offline
-    /// play, which starts at once.
+    /// Hold the match until every human seat has a player and every
+    /// player has said they are ready. Off for offline play, which starts
+    /// at once.
     pub wait_for_players: bool,
-    /// Ticks between the last player arriving and the start.
+    /// Ticks between the last player being ready and the start.
     pub countdown_ticks: u32,
     /// A player who leaves mid-match loses it. Without this, their units
     /// just stand there.
     pub forfeit_on_leave: bool,
+    /// With `forfeit_on_leave`: a player whose connection drops (they
+    /// didn't quit) has this many ticks to come back before forfeiting.
+    /// Play goes on meanwhile. 0: a drop forfeits at once.
+    pub grace_ticks: u32,
+    /// A rematch swaps the players' sides (when both are people).
+    pub swap_sides: bool,
     /// When a match is over and the players are gone, set up a new one (on
     /// the next seed). For the dedicated server.
-    pub rematch: bool,
-    /// With `rematch`: how long players may stay after a match ends before
+    pub recycle: bool,
+    /// With `recycle`: how long players may stay after a match ends before
     /// they are disconnected to make room, in ticks.
     pub linger_ticks: u32,
 }
@@ -49,19 +56,24 @@ impl MatchRules {
             wait_for_players: false,
             countdown_ticks: 0,
             forfeit_on_leave: false,
-            rematch: false,
+            grace_ticks: 0,
+            swap_sides: false,
+            recycle: false,
             linger_ticks: 0,
         }
     }
 
-    /// A match between two players over the network: wait for both, count
-    /// down three seconds, and a player who leaves forfeits.
+    /// A match between two players over the network: wait for both to be
+    /// ready, count down three seconds. A player who quits forfeits; one
+    /// who drops out has 30 seconds to come back.
     pub fn networked() -> Self {
         Self {
             wait_for_players: true,
             countdown_ticks: 3 * TICK_HZ,
             forfeit_on_leave: true,
-            rematch: false,
+            grace_ticks: 30 * TICK_HZ,
+            swap_sides: true,
+            recycle: false,
             linger_ticks: 30 * TICK_HZ,
         }
     }
@@ -121,8 +133,12 @@ pub struct Server<T: Transport> {
     config: ServerConfig,
     sim: Sim,
     transport: T,
-    /// Seats that completed the handshake, in handshake order.
-    clients: Vec<PlayerId>,
+    /// The two seats, team A's first.
+    seats: [SeatState; 2],
+    /// The players have swapped sides (a rematch does that): transport
+    /// seat 0 plays team B and seat 1 team A. The transports never hear of
+    /// it; [`Server::line`] translates.
+    swapped: bool,
     /// One per AI seat, in team order.
     ais: Vec<Ai>,
     /// Players that asked for their units' paths (debug only).
@@ -132,8 +148,24 @@ pub struct Server<T: Transport> {
     state: MatchState,
     /// Ticks since the match was decided.
     over_ticks: u32,
-    /// Matches played before this one; each is on the next seed.
+    /// Matches set up before this one; each is on the next seed.
     matches_played: u64,
+}
+
+/// What the server knows about a seat's player.
+#[derive(Clone, Debug, Default)]
+struct SeatState {
+    /// Its client has said hello and is connected.
+    here: bool,
+    name: String,
+    ready: bool,
+    rematch: bool,
+    /// Its player dropped out mid-match and forfeits in this many ticks.
+    away_ticks: Option<u32>,
+}
+
+fn index(player: PlayerId) -> Option<usize> {
+    player.team().map(|team| team.player().0 as usize)
 }
 
 impl<T: Transport> Server<T> {
@@ -149,7 +181,8 @@ impl<T: Transport> Server<T> {
             config,
             sim,
             transport,
-            clients: Vec::new(),
+            seats: Default::default(),
+            swapped: false,
             ais,
             path_watchers: Vec::new(),
             recent_events: Vec::new(),
@@ -175,11 +208,11 @@ impl<T: Transport> Server<T> {
     /// AI commands go through [`Sim::apply`], the same validation as a
     /// client's.
     pub fn tick(&mut self) {
-        for (player, msg) in self.transport.poll_incoming() {
-            self.handle(player, msg);
+        for (line, msg) in self.transport.poll_incoming() {
+            self.handle(self.line(line), msg);
         }
-        for player in self.transport.poll_left() {
-            self.on_leave(player);
+        for (line, how) in self.transport.poll_left() {
+            self.on_leave(self.line(line), how);
         }
         self.advance_match();
         if matches!(self.state, MatchState::Playing | MatchState::Over { .. }) {
@@ -199,16 +232,73 @@ impl<T: Transport> Server<T> {
         self.state
     }
 
+    /// Who is in the match.
+    pub fn roster(&self) -> Roster {
+        let seat = |team: Team| {
+            let state = &self.seats[team.player().0 as usize];
+            let status = match (self.config.seat(team), state.here, state.away_ticks) {
+                (Seat::Ai(_), ..) => SeatStatus::Ai,
+                (_, true, _) => SeatStatus::Here,
+                (_, false, Some(ticks_left)) => SeatStatus::Away { ticks_left },
+                (_, false, None) => SeatStatus::Empty,
+            };
+            SeatInfo {
+                status,
+                name: state.name.clone(),
+                ready: state.ready,
+                rematch: state.rematch,
+            }
+        };
+        Roster {
+            seats: [seat(Team::A), seat(Team::B)],
+        }
+    }
+
+    /// The transport's seat for a player, and the player on a transport's
+    /// seat: the same unless the players have swapped sides.
+    fn line(&self, id: PlayerId) -> PlayerId {
+        match id.0 {
+            0 | 1 if self.swapped => PlayerId(1 - id.0),
+            _ => id,
+        }
+    }
+
+    fn send(&mut self, to: PlayerId, msg: ServerMsg) {
+        self.transport.send(self.line(to), msg);
+    }
+
+    fn is_here(&self, player: PlayerId) -> bool {
+        index(player).is_some_and(|i| self.seats[i].here)
+    }
+
+    /// The players whose clients are connected.
+    fn present(&self) -> impl Iterator<Item = PlayerId> + use<T> {
+        let here = [self.seats[0].here, self.seats[1].here];
+        [Team::A, Team::B]
+            .into_iter()
+            .map(Team::player)
+            .filter(move |p| here[p.0 as usize])
+    }
+
+    fn send_roster(&mut self) {
+        let roster = self.roster();
+        for player in self.present() {
+            self.send(player, ServerMsg::Roster(roster.clone()));
+        }
+    }
+
     /// Moves the match between its stages: waiting for players, counting
     /// down, and tidying up after it ends.
     fn advance_match(&mut self) {
         match self.state {
             MatchState::Waiting => {
-                if self.everyone_is_here() {
-                    self.set_state(match self.config.rules.countdown_ticks {
-                        0 => MatchState::Playing,
-                        ticks => MatchState::Starting { ticks },
-                    });
+                if self.all_humans(|s| s.here) {
+                    self.set_state(MatchState::Lobby);
+                }
+            }
+            MatchState::Lobby => {
+                if self.all_humans(|s| s.ready) {
+                    self.set_state(self.first_state());
                 }
             }
             // Counted without telling clients each tick: they count down
@@ -217,72 +307,127 @@ impl<T: Transport> Server<T> {
                 self.state = MatchState::Starting { ticks: ticks - 1 };
             }
             MatchState::Starting { .. } => self.set_state(MatchState::Playing),
-            MatchState::Playing => {}
+            MatchState::Playing => {
+                for team in [Team::A, Team::B] {
+                    let seat = &mut self.seats[team.player().0 as usize];
+                    match seat.away_ticks {
+                        Some(0) => {
+                            log::info!("{:?} did not come back", team.player());
+                            self.forfeit(team.player());
+                            break;
+                        }
+                        Some(ticks) => seat.away_ticks = Some(ticks - 1),
+                        None => {}
+                    }
+                }
+            }
             MatchState::Over { .. } => {
                 self.over_ticks += 1;
                 let rules = &self.config.rules;
-                if rules.rematch
-                    && (self.clients.is_empty() || self.over_ticks > rules.linger_ticks)
+                if self.any_human() && self.all_humans(|s| s.here && s.rematch) {
+                    self.rematch();
+                } else if rules.recycle
+                    && (self.present().next().is_none() || self.over_ticks > rules.linger_ticks)
                 {
-                    self.next_match();
+                    self.recycle();
                 }
             }
         }
     }
 
-    /// Every human seat has said hello.
-    fn everyone_is_here(&self) -> bool {
+    /// The state a match begins in once everyone is ready.
+    fn first_state(&self) -> MatchState {
+        match self.config.rules.countdown_ticks {
+            0 => MatchState::Playing,
+            ticks => MatchState::Starting { ticks },
+        }
+    }
+
+    fn any_human(&self) -> bool {
+        self.config.seats.contains(&Seat::Human)
+    }
+
+    /// Whether `f` holds for every seat a person plays.
+    fn all_humans(&self, f: impl Fn(&SeatState) -> bool) -> bool {
         [Team::A, Team::B].into_iter().all(|team| {
-            *self.config.seat(team) != Seat::Human || self.clients.contains(&team.player())
+            *self.config.seat(team) != Seat::Human || f(&self.seats[team.player().0 as usize])
         })
     }
 
     fn set_state(&mut self, state: MatchState) {
         self.state = state;
         log::info!("match: {state:?}");
-        for &player in &self.clients {
-            self.transport.send(player, ServerMsg::Match(state));
+        for player in self.present() {
+            self.send(player, ServerMsg::Match(state));
         }
     }
 
     /// A seat's client went away.
-    fn on_leave(&mut self, player: PlayerId) {
-        if !self.clients.contains(&player) {
+    fn on_leave(&mut self, player: PlayerId, how: Departure) {
+        let Some(i) = index(player).filter(|&i| self.seats[i].here) else {
             return;
-        }
-        self.clients.retain(|p| *p != player);
+        };
+        let name = std::mem::take(&mut self.seats[i].name);
+        self.seats[i] = SeatState::default();
         self.path_watchers.retain(|p| *p != player);
         match self.state {
-            MatchState::Starting { .. } => self.set_state(MatchState::Waiting),
+            MatchState::Lobby | MatchState::Starting { .. } => self.set_state(MatchState::Waiting),
             MatchState::Playing if self.config.rules.forfeit_on_leave => {
-                // The match may have been decided this very tick.
-                let outcome = match (self.sim.outcome(), player.team()) {
-                    (Outcome::Ongoing, Some(team)) => Outcome::Won(team.opponent()),
-                    (outcome, _) => outcome,
-                };
-                log::info!("{player:?} left the match and forfeits");
-                self.over_ticks = 0;
-                self.set_state(MatchState::Over {
-                    outcome,
-                    forfeit: self.sim.outcome() == Outcome::Ongoing,
-                });
+                let grace = self.config.rules.grace_ticks;
+                if how == Departure::Dropped && grace > 0 {
+                    log::info!(
+                        "{player:?} dropped out and has {} s to come back",
+                        grace / TICK_HZ
+                    );
+                    self.seats[i].away_ticks = Some(grace);
+                    self.seats[i].name = name;
+                    let line = self.line(player);
+                    self.transport.reserve(line, true);
+                } else {
+                    log::info!("{player:?} left the match");
+                    self.forfeit(player);
+                }
             }
             _ => {}
         }
+        self.send_roster();
     }
 
-    /// Sends the remaining players away and sets up a fresh match on the
-    /// next seed.
-    fn next_match(&mut self) {
-        for player in std::mem::take(&mut self.clients) {
-            self.transport.send(
-                player,
-                ServerMsg::Refused {
-                    reason: "the match is over; join again for a new one".into(),
-                },
-            );
-            self.transport.close(player);
+    /// Ends the match against `player`, who left it.
+    fn forfeit(&mut self, player: PlayerId) {
+        // The match may have been decided this very tick.
+        let (outcome, reason) = match (self.sim.outcome(), player.team()) {
+            (Outcome::Ongoing, Some(team)) => (Outcome::Won(team.opponent()), EndReason::Forfeit),
+            (outcome, _) => (outcome, self.end_reason()),
+        };
+        log::info!("{player:?} forfeits");
+        self.stop_waiting_for_the_away();
+        self.over_ticks = 0;
+        self.set_state(MatchState::Over { outcome, reason });
+        self.send_roster();
+    }
+
+    /// Why the sim's match ended.
+    fn end_reason(&self) -> EndReason {
+        if self.sim.timed_out() {
+            EndReason::TimeUp
+        } else {
+            EndReason::WipedOut
         }
+    }
+
+    /// Players who dropped out are no longer expected back.
+    fn stop_waiting_for_the_away(&mut self) {
+        for i in 0..2 {
+            if self.seats[i].away_ticks.take().is_some() {
+                self.seats[i].name.clear();
+            }
+            self.transport.reserve(PlayerId(i as u8), false);
+        }
+    }
+
+    /// A fresh sim on the next seed. Nobody is ready any more.
+    fn set_up_match(&mut self) {
         self.matches_played += 1;
         let seed = self.config.seed.wrapping_add(self.matches_played);
         log::info!("new match on seed {seed}");
@@ -291,7 +436,71 @@ impl<T: Transport> Server<T> {
         self.path_watchers.clear();
         self.recent_events.clear();
         self.over_ticks = 0;
+        self.stop_waiting_for_the_away();
+        for seat in &mut self.seats {
+            seat.ready = false;
+            seat.rematch = false;
+        }
+    }
+
+    /// Tells everyone about the match just set up, in `state`.
+    fn announce_match(&mut self, state: MatchState) {
+        self.state = state;
+        log::info!("match: {state:?}");
+        for player in self.present() {
+            self.welcome(player);
+        }
+        self.send_roster();
+    }
+
+    /// The players asked for another match: the next seed, sides swapped.
+    fn rematch(&mut self) {
+        let both_human = self.config.seats.iter().all(|s| *s == Seat::Human);
+        if self.config.rules.swap_sides && both_human {
+            self.swapped = !self.swapped;
+            self.seats.swap(0, 1);
+        }
+        self.set_up_match();
+        self.announce_match(self.first_state());
+    }
+
+    /// Sends the remaining players away and sets up a fresh match.
+    fn recycle(&mut self) {
+        for player in self.present().collect::<Vec<_>>() {
+            self.send(
+                player,
+                ServerMsg::Refused {
+                    reason: "the match is over; join again for a new one".into(),
+                },
+            );
+            let line = self.line(player);
+            self.transport.close(line);
+        }
+        self.seats = Default::default();
+        self.swapped = false;
+        self.set_up_match();
         self.state = MatchState::Waiting;
+    }
+
+    /// Tells a player about the match: who they are, the map, where the
+    /// match stands.
+    fn welcome(&mut self, player: PlayerId) {
+        let Some(team) = player.team() else { return };
+        self.send(
+            player,
+            ServerMsg::Welcome {
+                player,
+                team,
+                map_seed: self.sim.seed(),
+                map_hash: self.sim.map().content_hash(),
+                config: Box::new(self.sim.config().clone()),
+            },
+        );
+        self.send(player, ServerMsg::Match(self.state));
+        if !matches!(self.state, MatchState::Playing | MatchState::Over { .. }) {
+            // Nothing moves yet, so no snapshots flow: show the field once.
+            self.send(player, ServerMsg::Snapshot(Snapshot::from_sim(&self.sim)));
+        }
     }
 
     /// One tick of play: AI seats think, the sim steps, snapshots go out.
@@ -313,10 +522,12 @@ impl<T: Transport> Server<T> {
         self.sim.step();
         if self.state == MatchState::Playing && self.sim.outcome() != Outcome::Ongoing {
             self.over_ticks = 0;
+            self.stop_waiting_for_the_away();
             self.set_state(MatchState::Over {
                 outcome: self.sim.outcome(),
-                forfeit: false,
+                reason: self.end_reason(),
             });
+            self.send_roster();
         }
         let mut snapshot = Snapshot::from_sim(&self.sim);
         // Each snapshot repeats the last few ticks' events, so they survive
@@ -325,11 +536,10 @@ impl<T: Transport> Server<T> {
         self.recent_events.retain(|e| e.tick >= oldest);
         self.recent_events.extend_from_slice(&snapshot.events);
         snapshot.events.clone_from(&self.recent_events);
-        for &player in &self.clients {
-            self.transport
-                .send(player, ServerMsg::Snapshot(snapshot.clone()));
+        for player in self.present() {
+            self.send(player, ServerMsg::Snapshot(snapshot.clone()));
         }
-        for &player in &self.path_watchers {
+        for player in self.path_watchers.clone() {
             let paths = self
                 .sim
                 .units()
@@ -340,7 +550,7 @@ impl<T: Transport> Server<T> {
                     waypoints: u.path.clone(),
                 })
                 .collect();
-            self.transport.send(
+            self.send(
                 player,
                 ServerMsg::DebugPaths {
                     tick: self.sim.tick(),
@@ -366,7 +576,7 @@ impl<T: Transport> Server<T> {
                     } else {
                         "your game is newer than the server"
                     };
-                    self.transport.send(
+                    self.send(
                         player,
                         ServerMsg::Refused {
                             reason: format!(
@@ -375,7 +585,8 @@ impl<T: Transport> Server<T> {
                             ),
                         },
                     );
-                    self.transport.close(player);
+                    let line = self.line(player);
+                    self.transport.close(line);
                     return;
                 }
                 let Some(team) = player.team() else {
@@ -386,35 +597,55 @@ impl<T: Transport> Server<T> {
                     log::warn!("{player:?} ({name}) asked for team {team:?}, an AI seat; ignored");
                     return;
                 }
-                if self.clients.contains(&player) {
+                let i = team.player().0 as usize;
+                if self.seats[i].here {
                     log::debug!("{player:?} said hello twice");
+                } else if self.seats[i].away_ticks.take().is_some() {
+                    log::info!("{player:?} ({name}) is back");
+                    let line = self.line(player);
+                    self.transport.reserve(line, false);
                 } else {
                     log::info!("{player:?} ({name}) joined as team {team:?}");
-                    self.clients.push(player);
                 }
-                self.transport.send(
-                    player,
-                    ServerMsg::Welcome {
-                        player,
-                        team,
-                        map_seed: self.sim.seed(),
-                        map_hash: self.sim.map().content_hash(),
-                        config: Box::new(self.sim.config().clone()),
-                    },
-                );
-                self.transport.send(player, ServerMsg::Match(self.state));
-                if matches!(
-                    self.state,
-                    MatchState::Waiting | MatchState::Starting { .. }
-                ) {
-                    // Nothing moves yet, so no snapshots flow: show the
-                    // newcomer the field once.
-                    self.transport
-                        .send(player, ServerMsg::Snapshot(Snapshot::from_sim(&self.sim)));
-                }
+                self.seats[i].here = true;
+                self.seats[i].name = name;
+                self.welcome(player);
+                self.send_roster();
             }
-            _ if !self.clients.contains(&player) => {
+            _ if !self.is_here(player) => {
                 log::debug!("{player:?} sent a message before hello; dropped");
+            }
+            ClientMsg::Ready(ready) => {
+                if !matches!(
+                    self.state,
+                    MatchState::Waiting | MatchState::Lobby | MatchState::Starting { .. }
+                ) {
+                    return;
+                }
+                let Some(i) = index(player) else { return };
+                self.seats[i].ready = ready;
+                if !ready && matches!(self.state, MatchState::Starting { .. }) {
+                    self.set_state(MatchState::Lobby);
+                }
+                self.send_roster();
+            }
+            ClientMsg::Reroll => {
+                let before = matches!(self.state, MatchState::Waiting | MatchState::Lobby);
+                if !before || player != Team::A.player() {
+                    log::debug!("{player:?} may not draw another map now; ignored");
+                    return;
+                }
+                log::info!("{player:?} asked for another map");
+                self.set_up_match();
+                self.announce_match(self.state);
+            }
+            ClientMsg::Rematch(rematch) => {
+                if !matches!(self.state, MatchState::Over { .. }) {
+                    return;
+                }
+                let Some(i) = index(player) else { return };
+                self.seats[i].rematch = rematch;
+                self.send_roster();
             }
             ClientMsg::Command(command) => self.sim.apply(player, &command),
             ClientMsg::DebugSetConfig(_)

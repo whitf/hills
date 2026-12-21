@@ -59,7 +59,17 @@ impl NetClient {
         } else {
             (Ipv6Addr::UNSPECIFIED, 0).into()
         };
-        let socket = UdpSocket::bind(bind)?;
+        Self::connect_from(bind, server, config)
+    }
+
+    /// Like [`connect`](Self::connect), from a chosen local address (to
+    /// pick a network interface, or in tests to arrive from another IP).
+    pub fn connect_from(
+        local: SocketAddr,
+        server: SocketAddr,
+        config: NetConfig,
+    ) -> io::Result<Self> {
+        let socket = UdpSocket::bind(local)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();

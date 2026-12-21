@@ -12,8 +12,9 @@ ground makes your shots hit harder.
 
 - 20 vs 20 identical ranged units, all spawned at match start.
 - Open map of rolling hills with scattered trees, water, ruins and buildings.
-- The last side with living units wins. (Later: a time limit and tiebreak on
-  remaining HP.)
+- The last side with living units wins. A match lasts at most 8 minutes
+  (`MatchLimits::time_limit`): when time is up, the side whose living
+  units have more HP in total wins, and equal HP is a draw.
 
 Future modes (not in scope yet): king of the hill (hold a summit), escort,
 capture points, fog of war, best-of-N rounds.
@@ -126,11 +127,16 @@ M3 plan.
 
 ## Network matches
 
-- The first player to connect is blue, the second red. The match starts
-  3 seconds after both are in.
-- A player who leaves, or whose connection is silent for 10 seconds,
-  forfeits and the other player wins. There is no rejoining. *To be
-  rebalanced (grace period, rejoining, what a drop costs).*
+- The first player to connect is blue, the second red. Before the match
+  both see who is in and which map (seed) it will be; blue can draw
+  another map. The match starts 3 seconds after both have said they are
+  ready.
+- A player who quits forfeits and the other player wins.
+- A player whose connection drops has 30 seconds to rejoin (from the same
+  address). Play goes on meanwhile and their units keep their last
+  orders. If they don't make it back, they forfeit.
+- After a match, if both ask for a rematch, they play again on the next
+  map with sides swapped.
 
 ## Controls (RTS standard)
 

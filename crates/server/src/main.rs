@@ -132,7 +132,7 @@ fn main() -> Result<()> {
     match args.listen {
         Some(addr) => {
             config.rules = MatchRules {
-                rematch: true,
+                recycle: true,
                 ..MatchRules::networked()
             };
             let net = NetServer::bind(addr, NetConfig::default())

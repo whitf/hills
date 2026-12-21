@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use glam::{Vec2, Vec3};
 use hills_net::NetStats;
-use hills_proto::{ClientMsg, MatchState, PROTOCOL_VERSION, ServerMsg, UnitPath};
+use hills_proto::{ClientMsg, EndReason, MatchState, PROTOCOL_VERSION, ServerMsg, UnitPath};
 use hills_server::LocalConnection;
 use hills_sim::{
     Command, Event, Map, Outcome, PlayerId, ProjectileId, SimConfig, TICK_HZ, Team, UnitId, rules,
@@ -186,7 +186,7 @@ impl Game {
 
     /// Regenerates the map from the welcome and checks it against the
     /// server's hash.
-    fn start(conns: Vec<Connection>, welcome: Welcome, clock: ClockParams) -> Result<Self> {
+    fn start(mut conns: Vec<Connection>, welcome: Welcome, clock: ClockParams) -> Result<Self> {
         let Welcome {
             player,
             map_seed,
@@ -207,6 +207,11 @@ impl Game {
         let center = map.terrain().center();
         let start = home + (center - home).normalize_or_zero() * 25.0;
         let camera = RtsCamera::new(CameraParams::default(), start, 80.0, map.terrain());
+        // There is no lobby screen yet (M5b), so we are always ready. A
+        // server that isn't waiting for players ignores it.
+        for conn in &mut conns {
+            conn.send(ClientMsg::Ready(true))?;
+        }
         Ok(Self {
             map,
             conns,
@@ -262,13 +267,13 @@ impl Game {
         Some(self.starts_at?.saturating_duration_since(now).as_secs_f32())
     }
 
-    /// How the match ended, and whether by forfeit. The server's ruling if
-    /// it has made one; otherwise what the view shows.
-    pub fn result(&self) -> Option<(Outcome, bool)> {
+    /// How the match ended, and why. The server's ruling if it has made
+    /// one; otherwise what the view shows.
+    pub fn result(&self) -> Option<(Outcome, EndReason)> {
         match (self.match_state, self.view.outcome) {
-            (MatchState::Over { outcome, forfeit }, _) => Some((outcome, forfeit)),
+            (MatchState::Over { outcome, reason }, _) => Some((outcome, reason)),
             (_, Outcome::Ongoing) => None,
-            (_, outcome) => Some((outcome, false)),
+            (_, outcome) => Some((outcome, EndReason::WipedOut)),
         }
     }
 
@@ -828,7 +833,10 @@ mod tests {
         until(&mut server, &mut [&mut red], "the forfeit", |g| {
             g[0].result().is_some()
         });
-        assert_eq!(red.result(), Some((Outcome::Won(Team::B), true)));
+        assert_eq!(
+            red.result(),
+            Some((Outcome::Won(Team::B), EndReason::Forfeit))
+        );
     }
 
     /// A server that goes away ends the game's connection with a reason.

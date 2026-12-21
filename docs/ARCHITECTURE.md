@@ -129,14 +129,31 @@ Server ──(Snapshot: tick, unit states, projectiles, events)─────�
 
 ### Match flow
 
-The server runs a match through `MatchState`: `Waiting` (a seat is empty;
-the sim stands still) → `Starting` (a countdown) → `Playing` → `Over`.
-Clients are told on every change. `MatchRules` in `ServerConfig` holds the
-rules: offline play starts at once; a network match waits for both
-players and counts down 3 s, and a player who leaves or goes silent for
-10 s (`NetConfig::timeout`) forfeits. The dedicated server sets up a new
-match on the next seed once a match is over and the players have left
-(stragglers are sent away after 30 s).
+The server runs a match through `MatchState`: `Waiting` (a seat is empty)
+→ `Lobby` (everyone is here, not everyone is ready) → `Starting` (a
+countdown) → `Playing` → `Over` (with the outcome and an `EndReason`:
+wiped out, time up, forfeit). The sim stands still until `Playing`.
+Clients are told on every change, and get a `Roster` (who holds each
+seat, who is ready, who wants a rematch, who dropped out) whenever that
+changes.
+
+`MatchRules` in `ServerConfig` holds the rules. Offline play starts at
+once. A network match waits for both players to be ready and counts down
+3 s. A player who quits forfeits; one whose connection drops (10 s of
+silence, `NetConfig::timeout`, or a failed connection) has a grace period
+of 30 s to come back, during which play goes on and the transport keeps
+the seat for their address.
+
+`ServerMsg::Welcome` means "a match has been set up": it is the reply to
+hello, and it is sent again for a re-rolled map and for a rematch. A
+rematch (asked for by every player) is the next seed with sides swapped.
+The swap lives in the server alone: transports keep their seats and
+`Server::line` translates between a transport's seat and the player on
+it. The dedicated server also sets up a new match once a match is over
+and the players have left (stragglers are sent away after 30 s).
+
+The time limit is a sim rule (`SimConfig::limits`), so it holds offline
+too; snapshots carry the ticks left on the clock.
 
 ### Transports
 

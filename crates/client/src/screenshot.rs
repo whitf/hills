@@ -93,7 +93,13 @@ impl UiShot {
             ),
             Self::Starting => debug_ui::status(ctx, &["Starting in 3".into()]),
             Self::Over => {
-                debug_ui::match_over(ctx, Outcome::Won(Team::A), true, Some(Team::A), false);
+                debug_ui::match_over(
+                    ctx,
+                    Outcome::Won(Team::A),
+                    hills_proto::EndReason::Forfeit,
+                    Some(Team::A),
+                    false,
+                );
             }
         }
     }
