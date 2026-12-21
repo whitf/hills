@@ -6,9 +6,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use glam::{Vec2, Vec3};
-use hills_proto::{ClientMsg, PROTOCOL_VERSION, ServerMsg, UnitPath};
+use hills_net::NetStats;
+use hills_proto::{ClientMsg, MatchState, PROTOCOL_VERSION, ServerMsg, UnitPath};
 use hills_server::LocalConnection;
-use hills_sim::{Command, Event, Map, PlayerId, ProjectileId, SimConfig, Team, UnitId, rules};
+use hills_sim::{
+    Command, Event, Map, Outcome, PlayerId, ProjectileId, SimConfig, TICK_HZ, Team, UnitId, rules,
+};
+
+use crate::conn::{Connection, Lost, Welcome};
 
 use crate::camera::{CameraParams, Projector, RtsCamera};
 use crate::net::{ClockParams, SnapshotBuffer, View, ViewUnit};
@@ -94,10 +99,15 @@ fn age(now: Instant, born: Instant, life: Duration) -> f32 {
 
 pub struct Game {
     pub map: Map,
-    /// One connection per local seat. Snapshots from seat 0 drive the view
-    /// (all seats see the same world); commands go out on the active seat.
-    pub conns: Vec<LocalConnection>,
+    /// One connection per seat we play (two in the offline sandbox).
+    /// Snapshots from the first drive the view (all seats see the same
+    /// world); commands go out on the active seat.
+    conns: Vec<Connection>,
     active: usize,
+    /// Where the match stands, as the server last said.
+    match_state: MatchState,
+    /// When a counted-down start is due.
+    starts_at: Option<Instant>,
     pub buffer: SnapshotBuffer,
     pub view: View,
     pub camera: RtsCamera,
@@ -121,9 +131,8 @@ pub struct Game {
 }
 
 impl Game {
-    /// Says hello on every connection and waits for the welcomes, calling
-    /// `pump` between polls (to tick a server, or to sleep). Regenerates the
-    /// terrain and checks it against the server's hash.
+    /// Says hello on every local connection and waits for the welcomes,
+    /// calling `pump` between polls (to tick a server, or to sleep).
     pub fn connect(conns: Vec<LocalConnection>, mut pump: impl FnMut()) -> Result<Self> {
         if conns.is_empty() {
             bail!("no connections");
@@ -146,45 +155,65 @@ impl Game {
                     .try_recv_checked()
                     .context("server went away during handshake")?
                 {
-                    match msg {
-                        ServerMsg::Welcome { .. } => welcomes[i] = Some(msg),
-                        ServerMsg::Snapshot(s) if i == 0 => early.push(s),
-                        // Offline, the match is always playing (M4b reads
-                        // these for network matches).
-                        ServerMsg::Snapshot(_)
-                        | ServerMsg::DebugPaths { .. }
-                        | ServerMsg::Refused { .. }
-                        | ServerMsg::Match(_) => {}
+                    match Welcome::from_msg(&msg) {
+                        Some(w) => welcomes[i] = Some(w),
+                        None if i == 0 => early.push(msg),
+                        None => {}
                     }
                 }
             }
         }
-        let Some(Some(ServerMsg::Welcome {
-            map_seed,
-            map_hash,
-            config,
-            ..
-        })) = welcomes.first().cloned()
-        else {
-            bail!("no welcome from the server");
-        };
         if welcomes.iter().any(Option::is_none) {
             bail!("not every seat was welcomed");
         }
+        let welcome = welcomes
+            .swap_remove(0)
+            .context("no welcome from the server")?;
+        let conns = conns.into_iter().map(Connection::Local).collect();
+        let mut game = Self::start(conns, welcome, ClockParams::default())?;
+        let now = Instant::now();
+        for msg in early {
+            game.handle(0, msg, now);
+        }
+        Ok(game)
+    }
+
+    /// A game on a connection the server has welcomed (see
+    /// [`crate::conn::PendingJoin`]).
+    pub fn joined(conn: Connection, welcome: Welcome) -> Result<Self> {
+        Self::start(vec![conn], welcome, ClockParams::networked())
+    }
+
+    /// Regenerates the map from the welcome and checks it against the
+    /// server's hash.
+    fn start(conns: Vec<Connection>, welcome: Welcome, clock: ClockParams) -> Result<Self> {
+        let Welcome {
+            player,
+            map_seed,
+            map_hash,
+            config,
+        } = welcome;
         let map = Map::generate(map_seed, &config.terrain, &config.map);
         if map.content_hash() != map_hash {
             bail!(
-                "map mismatch: server hash {map_hash:016x}, ours {:016x}",
+                "this game builds a different map than the server's (hash {:016x}, server \
+                 {map_hash:016x}): the two are different versions",
                 map.content_hash()
             );
         }
-        let start = config.terrain.spawn_center(Team::A) + Vec2::new(25.0, 0.0);
+        // Look at our own army, from a little toward the middle.
+        let team = player.team().unwrap_or(Team::A);
+        let home = config.terrain.spawn_center(team);
+        let center = map.terrain().center();
+        let start = home + (center - home).normalize_or_zero() * 25.0;
         let camera = RtsCamera::new(CameraParams::default(), start, 80.0, map.terrain());
-        let mut game = Self {
+        Ok(Self {
             map,
             conns,
             active: 0,
-            buffer: SnapshotBuffer::new(ClockParams::default()),
+            match_state: MatchState::Playing,
+            starts_at: None,
+            buffer: SnapshotBuffer::new(clock),
             view: View::default(),
             camera,
             selection: Selection::default(),
@@ -199,12 +228,58 @@ impl Game {
             show_paths: false,
             paths: Vec::new(),
             wireframe: false,
-        };
-        let now = Instant::now();
-        for s in early {
-            game.push(s, now);
+        })
+    }
+
+    /// One message from the server on seat `seat`.
+    fn handle(&mut self, seat: usize, msg: ServerMsg, now: Instant) {
+        match msg {
+            ServerMsg::Snapshot(s) if seat == 0 => self.push(s, now),
+            ServerMsg::Match(state) if seat == 0 => {
+                self.starts_at = match state {
+                    MatchState::Starting { ticks } => {
+                        Some(now + Duration::from_secs_f64(f64::from(ticks) / f64::from(TICK_HZ)))
+                    }
+                    _ => None,
+                };
+                if state != self.match_state {
+                    log::info!("match: {state:?}");
+                }
+                self.match_state = state;
+            }
+            ServerMsg::DebugPaths { paths, .. } if seat == self.active => self.paths = paths,
+            _ => {}
         }
-        Ok(game)
+    }
+
+    /// Where the match stands.
+    pub fn match_state(&self) -> MatchState {
+        self.match_state
+    }
+
+    /// Seconds until a counted-down start.
+    pub fn starts_in(&self, now: Instant) -> Option<f32> {
+        Some(self.starts_at?.saturating_duration_since(now).as_secs_f32())
+    }
+
+    /// How the match ended, and whether by forfeit. The server's ruling if
+    /// it has made one; otherwise what the view shows.
+    pub fn result(&self) -> Option<(Outcome, bool)> {
+        match (self.match_state, self.view.outcome) {
+            (MatchState::Over { outcome, forfeit }, _) => Some((outcome, forfeit)),
+            (_, Outcome::Ongoing) => None,
+            (_, outcome) => Some((outcome, false)),
+        }
+    }
+
+    /// How many seats we play.
+    pub fn seats(&self) -> usize {
+        self.conns.len()
+    }
+
+    /// Link quality, in a match we joined over the network.
+    pub fn net_stats(&self) -> Option<NetStats> {
+        self.conns[0].stats()
     }
 
     fn push(&mut self, s: hills_proto::Snapshot, now: Instant) {
@@ -244,30 +319,18 @@ impl Game {
         }
     }
 
-    /// Drains every connection. Returns `false` once the server is gone.
-    pub fn poll(&mut self, now: Instant) -> bool {
-        let mut alive = true;
-        let mut snapshots = Vec::new();
-        for (i, c) in self.conns.iter().enumerate() {
-            loop {
-                match c.try_recv_checked() {
-                    Ok(Some(ServerMsg::Snapshot(s))) if i == 0 => snapshots.push(s),
-                    Ok(Some(ServerMsg::DebugPaths { paths, .. })) if i == self.active => {
-                        self.paths = paths;
-                    }
-                    Ok(Some(_)) => {}
-                    Ok(None) => break,
-                    Err(_) => {
-                        alive = false;
-                        break;
-                    }
+    /// Drains every connection. An error once the server is gone or has
+    /// refused us, with the reason.
+    pub fn poll(&mut self, now: Instant) -> Result<(), Lost> {
+        for seat in 0..self.conns.len() {
+            while let Some(msg) = self.conns[seat].try_recv()? {
+                if let ServerMsg::Refused { reason } = msg {
+                    return Err(Lost(reason));
                 }
+                self.handle(seat, msg, now);
             }
         }
-        for s in snapshots {
-            self.push(s, now);
-        }
-        alive
+        Ok(())
     }
 
     /// Refreshes the interpolated view, starts effects for its new events,
@@ -470,10 +533,10 @@ impl Game {
 
     /// Every local seat orders all its units to attack-move to the map
     /// center: a quick battle for testing, screenshots and `--battle`.
-    pub fn order_battle(&self) -> Result<()> {
+    pub fn order_battle(&mut self) -> Result<()> {
         let center = self.map.terrain().center();
-        for (seat, conn) in self.conns.iter().enumerate() {
-            let player = conn.player();
+        for seat in 0..self.conns.len() {
+            let player = self.conns[seat].player();
             let units = self
                 .view
                 .units
@@ -508,12 +571,12 @@ impl Game {
     }
 
     /// Sends a debug message (tuning, restart) on the active seat.
-    pub fn send_debug(&self, msg: ClientMsg) -> Result<()> {
+    pub fn send_debug(&mut self, msg: ClientMsg) -> Result<()> {
         Ok(self.conns[self.active].send(msg)?)
     }
 
     /// Sends a command as an arbitrary local seat (screenshot setup).
-    pub fn send_as(&self, seat: usize, cmd: Command) -> Result<()> {
+    pub fn send_as(&mut self, seat: usize, cmd: Command) -> Result<()> {
         Ok(self.conns[seat].send(ClientMsg::Command(cmd))?)
     }
 
@@ -667,6 +730,122 @@ mod tests {
     use super::*;
     use hills_server::{AiConfig, LocalTransport, Seat, Server, ServerConfig};
     use hills_sim::PlayerId;
+
+    use crate::conn::{Joining, PendingJoin};
+    use hills_proto::MatchState;
+    use hills_server::{MatchRules, NetConfig, NetServer, NetTransport};
+    use hills_sim::Outcome;
+
+    /// Joins the server at `addr`, ticking it until the welcome arrives.
+    fn join(server: &mut Server<NetTransport>, addr: &str) -> Game {
+        let mut pending = PendingJoin::start(addr, None).unwrap();
+        for _ in 0..2000 {
+            server.tick();
+            match pending.poll().expect("refused") {
+                Joining::Waiting(p) => pending = p,
+                Joining::Welcomed(conn, welcome) => return Game::joined(conn, welcome).unwrap(),
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("never welcomed");
+    }
+
+    /// Ticks the server and polls the games until `done`.
+    fn until(
+        server: &mut Server<NetTransport>,
+        games: &mut [&mut Game],
+        what: &str,
+        done: impl Fn(&[&mut Game]) -> bool,
+    ) {
+        for _ in 0..5000 {
+            if done(games) {
+                return;
+            }
+            server.tick();
+            for game in games.iter_mut() {
+                game.poll(Instant::now()).expect("connection lost");
+                game.update_view(Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    /// Two games join a server over UDP: each sees its own side, the
+    /// stages of the match, and a forfeit when the other leaves.
+    #[test]
+    fn two_games_join_over_udp() {
+        let net = NetServer::bind("127.0.0.1:0".parse().unwrap(), NetConfig::default()).unwrap();
+        let transport = NetTransport::new(net, &[PlayerId(0), PlayerId(1)]);
+        let addr = transport.local_addr().to_string();
+        let config = ServerConfig {
+            seed: 4,
+            rules: MatchRules {
+                countdown_ticks: 40,
+                ..MatchRules::networked()
+            },
+            ..ServerConfig::default()
+        };
+        let mut server = Server::new(config, transport);
+
+        let mut blue = join(&mut server, &addr);
+        until(&mut server, &mut [&mut blue], "the field", |g| {
+            !g[0].view.units.is_empty()
+        });
+        assert_eq!(blue.me(), PlayerId(0));
+        assert_eq!(blue.match_state(), MatchState::Waiting);
+        assert_eq!(blue.view.units.len(), 40);
+        assert!(blue.net_stats().is_some());
+
+        let mut red = join(&mut server, &addr);
+        assert_eq!(red.me(), PlayerId(1));
+        // Each camera starts over its own army: blue's in the west.
+        assert!(blue.camera.focus.x < -20.0 && red.camera.focus.x > 20.0);
+        until(
+            &mut server,
+            &mut [&mut blue, &mut red],
+            "the countdown",
+            |g| {
+                g.iter()
+                    .all(|g| matches!(g.match_state(), MatchState::Starting { .. }))
+            },
+        );
+        let secs = red.starts_in(Instant::now()).unwrap();
+        assert!(secs > 0.5 && secs <= 2.0, "starts in {secs}");
+        until(&mut server, &mut [&mut blue, &mut red], "the start", |g| {
+            g.iter().all(|g| g.match_state() == MatchState::Playing)
+        });
+        assert_eq!(red.starts_in(Instant::now()), None);
+        assert_eq!(red.result(), None);
+
+        // Red selects and orders its own units, not blue's.
+        red.select_all();
+        assert_eq!(red.selection.ids().len(), 20);
+        assert!(red.order_hold());
+
+        // Blue closes the game: red wins by forfeit.
+        drop(blue);
+        until(&mut server, &mut [&mut red], "the forfeit", |g| {
+            g[0].result().is_some()
+        });
+        assert_eq!(red.result(), Some((Outcome::Won(Team::B), true)));
+    }
+
+    /// A server that goes away ends the game's connection with a reason.
+    #[test]
+    fn a_vanished_server_is_reported() {
+        let net = NetServer::bind("127.0.0.1:0".parse().unwrap(), NetConfig::default()).unwrap();
+        let transport = NetTransport::new(net, &[PlayerId(0)]);
+        let addr = transport.local_addr().to_string();
+        let mut server = Server::new(ServerConfig::default(), transport);
+        let mut game = join(&mut server, &addr);
+        drop(server);
+        let lost = (0..2000).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(1));
+            game.poll(Instant::now()).err()
+        });
+        assert_eq!(lost.unwrap().0, "the server closed the connection");
+    }
 
     /// Offline play against the AI: the client holds only blue's seat, and
     /// the AI moves red.

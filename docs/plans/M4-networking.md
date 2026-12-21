@@ -1,7 +1,7 @@
 # M4 — Networking
 
 **Branch:** `m4-networking` (planning) · **Status:** decisions signed off
-2026-12-20; M4a done, M4b to do
+2026-12-20; M4a done and merged; M4b built on `m4b-net-client`, not yet merged (see the note at the end)
 
 M4 ships in two parts. The first is headless, like M1a, M2a and M3a/b:
 
@@ -291,3 +291,34 @@ their tests pass, and offline play takes the same path as before.*
   by eye in a two-window run.
 - [ ] README: hosting, joining, the firewall line. Screenshots of the
   menu. CI green.
+
+### M4b progress (paused 2026-12-20, branch `m4b-net-client`)
+
+Built and tested, not yet merged:
+
+- Phase 6: `Connection` (local or UDP) in `conn.rs`; `Game` follows
+  `MatchState` and reports a lost connection with its reason; `--host
+  [port]`, `--join <addr>`, `--offline`. `spawn_host` in `hills-server`.
+- Phase 7: the camera starts over the player's own army; selection, the
+  hover readout and the banner go by the player's team (a test joins two
+  games over UDP and checks both sides). Tuning, restart, paths and seat
+  switching are hidden in network matches.
+- Phase 8: start menu (play the AI, host, join, quit), a connecting
+  screen, waiting / countdown / match-over banners with "Back to menu",
+  and ping, loss and kB/s in the debug panel.
+- Phase 9: adaptive interpolation delay (`ClockParams::networked`): in a
+  simulated bad minute (100 ms ± 30 ms, 5% loss) 18 underruns with the
+  fixed delay, 0 adaptive, settling at 172 ms and back to 100 ms on a
+  clean link. `--bad-link delay_ms,jitter_ms,loss_pct` on `--join`.
+- `hills --screenshot out.png --ui menu|menu-notice|connecting|waiting|
+  starting|over` renders the UI screens without a window.
+- Tried for real on one machine: `hills --host` and `hills --join
+  127.0.0.1 --bad-link 100,30,5` in two windows: waiting, countdown,
+  play at about 58 FPS each, forfeit by timeout when the joiner was
+  killed.
+
+Still to do before merging: tick the phase 6–9 checklists above, README
+(hosting, joining, the `firewall-cmd` line), ARCHITECTURE (client
+section), menu screenshots into `docs/screenshots/`, then merge and
+confirm CI. Not yet tried by a person: the menu with a mouse, leaving a
+match from the banner, two real computers.

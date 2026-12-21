@@ -24,8 +24,32 @@ pub struct ClockParams {
     pub alpha: f64,
     /// Offset error beyond which the clock snaps (seconds).
     pub snap_threshold: f64,
-    /// How far behind the estimated server time we render (seconds).
+    /// How far behind the estimated server time we render (seconds). With
+    /// `adaptive`, the least.
     pub interp_delay: f64,
+    /// Grow the delay when snapshots arrive late or go missing, and shrink
+    /// it back when the link is clean. For network play; offline snapshots
+    /// are never late.
+    pub adaptive: bool,
+    /// The most the adaptive delay grows to (seconds).
+    pub max_interp_delay: f64,
+    /// How fast the memory of lateness and loss fades: the factor applied
+    /// per snapshot (0.99 halves it in about 3.5 s).
+    pub trouble_decay: f64,
+    /// How fast the delay grows and shrinks, as a fraction of real time.
+    /// Growing slows what's on screen by that much; shrinking speeds it up.
+    pub grow_rate: f64,
+    pub shrink_rate: f64,
+}
+
+impl ClockParams {
+    /// For a match over the network.
+    pub fn networked() -> Self {
+        Self {
+            adaptive: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for ClockParams {
@@ -35,6 +59,11 @@ impl Default for ClockParams {
             alpha: 0.1,
             snap_threshold: 0.25,
             interp_delay: 2.0 / TICK_HZ as f64,
+            adaptive: false,
+            max_interp_delay: 0.25,
+            trouble_decay: 0.99,
+            grow_rate: 0.10,
+            shrink_rate: 0.02,
         }
     }
 }
@@ -99,6 +128,16 @@ pub struct SnapshotBuffer {
     in_underrun: bool,
     /// The newest tick whose events were handed out.
     events_through: Option<u32>,
+    /// The delay in use now; `params.interp_delay` unless adaptive.
+    delay: f64,
+    /// How late (seconds, against the smoothed clock) recent snapshots
+    /// have been at worst, fading.
+    lateness: f64,
+    /// How many snapshots in a row have recently gone missing at worst,
+    /// fading.
+    missing: f64,
+    /// Local time of the last [`SnapshotBuffer::sample`].
+    last_sample: Option<f64>,
     /// Times the render time ran past the newest snapshot.
     pub underruns: u64,
     /// Times the clock offset snapped.
@@ -112,18 +151,40 @@ fn server_time(tick: u32) -> f64 {
 impl SnapshotBuffer {
     pub fn new(params: ClockParams) -> Self {
         Self {
-            params,
             snapshots: VecDeque::new(),
             epoch: None,
             offset: 0.0,
             last_render_time: f64::NEG_INFINITY,
             in_underrun: false,
             events_through: None,
+            delay: params.interp_delay,
+            lateness: 0.0,
+            missing: 0.0,
+            last_sample: None,
             underruns: 0,
             snaps: 0,
+            params,
         }
     }
 
+    /// How far behind the server the view is being rendered now (seconds).
+    pub fn delay(&self) -> f64 {
+        self.delay
+    }
+
+    /// The delay the link currently calls for: the base, plus how late
+    /// snapshots have been running, plus a tick for each one that has been
+    /// going missing in a row.
+    fn wanted_delay(&self) -> f64 {
+        let p = &self.params;
+        if !p.adaptive {
+            return p.interp_delay;
+        }
+        (p.interp_delay + self.lateness + self.missing / TICK_HZ as f64)
+            .clamp(p.interp_delay, p.max_interp_delay.max(p.interp_delay))
+    }
+
+    #[cfg(test)]
     pub fn params(&self) -> &ClockParams {
         &self.params
     }
@@ -152,7 +213,14 @@ impl SnapshotBuffer {
             self.offset = sample;
             self.last_render_time = f64::NEG_INFINITY;
             self.snaps += 1;
+            self.lateness = 0.0;
+            self.missing = 0.0;
         } else {
+            let decay = self.params.trouble_decay;
+            self.lateness = (self.lateness * decay).max(sample - self.offset);
+            let newest = self.snapshots.back().map_or(snapshot.tick, |s| s.tick);
+            let skipped = snapshot.tick.saturating_sub(newest).saturating_sub(1);
+            self.missing = (self.missing * decay).max(f64::from(skipped));
             self.offset += self.params.alpha * (sample - self.offset);
         }
 
@@ -175,7 +243,7 @@ impl SnapshotBuffer {
 
     /// The server time to render at local time `now`.
     pub fn render_time(&self, now: Instant) -> f64 {
-        (self.local(now) - self.offset) - self.params.interp_delay
+        (self.local(now) - self.offset) - self.delay
     }
 
     /// How far the rendered time trails the newest snapshot.
@@ -187,6 +255,17 @@ impl SnapshotBuffer {
     /// The interpolated world at local time `now`, with the events that
     /// render time has passed since the last call.
     pub fn sample(&mut self, now: Instant) -> View {
+        // Ease the delay toward what the link calls for.
+        let local = self.local(now);
+        let dt = self.last_sample.map_or(0.0, |last| (local - last).max(0.0));
+        self.last_sample = Some(local);
+        let wanted = self.wanted_delay();
+        self.delay = if self.delay < wanted {
+            (self.delay + self.params.grow_rate * dt).min(wanted)
+        } else {
+            (self.delay - self.params.shrink_rate * dt).max(wanted)
+        };
+
         let (Some(oldest), Some(newest)) = (self.snapshots.front(), self.snapshots.back()) else {
             return View::default();
         };
@@ -436,6 +515,88 @@ mod tests {
         Event::Died {
             unit: UnitId::new(tick, 0),
         }
+    }
+
+    /// Plays `ticks` snapshots through a link (`delay_ms` ± `jitter_ms`,
+    /// `loss` of them dropped) while sampling at 60 Hz, starting at local
+    /// time `from_ms` and tick `first`. Returns the underruns it caused.
+    fn play_link(
+        buf: &mut SnapshotBuffer,
+        t0: Instant,
+        first: u32,
+        ticks: u32,
+        (delay_ms, jitter_ms, loss): (f64, f64, f64),
+    ) -> u64 {
+        let mut state = 0x2545_F491_4F6C_DD1D_u64 ^ u64::from(first);
+        let mut rand = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        // Arrival time of each snapshot that makes it, in order of arrival.
+        let mut arrivals: Vec<(f64, u32)> = (first..first + ticks)
+            .filter_map(|tick| {
+                let (lost, jitter) = (rand() < loss, (2.0 * rand() - 1.0) * jitter_ms);
+                (!lost).then_some((50.0 * tick as f64 + delay_ms + jitter, tick))
+            })
+            .collect();
+        arrivals.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let before = buf.underruns;
+        let mut next = 0;
+        let (start, end) = (50.0 * first as f64, 50.0 * (first + ticks) as f64);
+        let mut frame = start;
+        while frame < end {
+            while next < arrivals.len() && arrivals[next].0 <= frame {
+                let (at, tick) = arrivals[next];
+                buf.push(snap(tick, tick as f32, 0.0), t0 + ms(at));
+                next += 1;
+            }
+            buf.sample(t0 + ms(frame));
+            frame += 1000.0 / 60.0;
+        }
+        buf.underruns - before
+    }
+
+    #[test]
+    fn the_adaptive_delay_grows_on_a_bad_link_and_shrinks_back() {
+        let t0 = Instant::now();
+        let bad = (100.0, 30.0, 0.05);
+        let base = ClockParams::default().interp_delay;
+
+        // A minute of bad link with the fixed delay: it stutters.
+        let mut fixed = SnapshotBuffer::new(ClockParams::default());
+        let fixed_underruns = play_link(&mut fixed, t0, 0, 1200, bad);
+        assert_eq!(fixed.delay(), base);
+
+        // The same minute, adaptive.
+        let mut buf = SnapshotBuffer::new(ClockParams::networked());
+        let underruns = play_link(&mut buf, t0, 0, 1200, bad);
+        let (grown, max) = (buf.delay(), buf.params().max_interp_delay);
+        assert!(grown > base + 0.04 && grown <= max, "{grown}");
+        assert!(
+            underruns * 5 <= fixed_underruns,
+            "{underruns} underruns adaptive, {fixed_underruns} fixed"
+        );
+        assert_eq!(buf.snaps, 1, "the clock never jumped");
+
+        // The link clears up: within a minute the delay is back down.
+        let clean = play_link(&mut buf, t0, 1200, 1200, (100.0, 0.0, 0.0));
+        assert_eq!(clean, 0);
+        assert!(buf.delay() < base + 0.005, "{}", buf.delay());
+        println!(
+            "bad link: {fixed_underruns} underruns fixed, {underruns} adaptive; the adaptive \
+             delay ended the bad minute at {:.0} ms",
+            grown * 1000.0
+        );
+    }
+
+    #[test]
+    fn the_delay_stays_fixed_offline() {
+        let t0 = Instant::now();
+        let mut buf = SnapshotBuffer::new(ClockParams::default());
+        play_link(&mut buf, t0, 0, 400, (100.0, 30.0, 0.05));
+        assert_eq!(buf.delay(), ClockParams::default().interp_delay);
     }
 
     fn timed(tick: u32) -> TimedEvent {

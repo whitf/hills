@@ -1,12 +1,21 @@
 //! The windowed game: winit 0.30 event loop, surface, input and frames.
+//!
+//! The window shows one of three things: the start menu, a "connecting"
+//! screen while a join is in progress, or a match (a [`Session`]). Offline
+//! play, hosting and joining all end up as a session; they differ in what
+//! is behind the game's connection.
 
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use glam::Vec2;
-use hills_proto::ClientMsg;
-use hills_server::{AiConfig, EmbeddedServer, Seat, ServerConfig, spawn_embedded};
+use glam::{Mat4, Vec2};
+use hills_net::LinkParams;
+use hills_proto::{ClientMsg, MatchState};
+use hills_server::{
+    AiConfig, EmbeddedServer, MatchRules, NetConfig, Seat, ServerConfig, spawn_embedded, spawn_host,
+};
 use hills_sim::SimConfig;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -16,22 +25,50 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::camera::Projector;
-use crate::debug_ui::{self, DebugStats, DebugToggles, FpsCounter, TuningPanel};
+use crate::conn::{Joining, PendingJoin};
+use crate::debug_ui::{
+    self, DebugStats, DebugToggles, FpsCounter, OfflineToggles, OverChoice, TuningPanel,
+};
 use crate::game::Game;
 use crate::gpu::{self, Gpu};
 use crate::input::{ClickMode, DRAG_THRESHOLD_PX, InputState};
+use crate::menu::{self, MenuChoice, MenuState};
 use crate::render::{Renderer, Scene};
 use crate::selection::ScreenRect;
 
+/// Behind the menu and the connecting screen (linear RGB).
+pub const BACKDROP: wgpu::Color = wgpu::Color {
+    r: 0.05,
+    g: 0.07,
+    b: 0.06,
+    a: 1.0,
+};
+
 /// Window options from the command line.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Options {
     pub seed: u64,
     pub vsync: bool,
-    /// Start with both armies attack-moving to the center (with the AI:
-    /// only yours).
+    /// Offline: start with your army attack-moving to the center (and
+    /// red's too, without the AI).
     pub battle: bool,
     pub opponent: Opponent,
+    pub start: Start,
+}
+
+/// What the window opens on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Start {
+    Menu,
+    /// Straight into an offline match.
+    Offline,
+    /// Host a match on this UDP port.
+    Host(u16),
+    /// Join the match at `addr`, optionally through a simulated bad link.
+    Join {
+        addr: String,
+        bad_link: Option<LinkParams>,
+    },
 }
 
 /// Who plays red in offline play.
@@ -68,6 +105,35 @@ fn start_match(seed: u64, opponent: Opponent, sim: SimConfig) -> Result<(Embedde
     Ok((server, game))
 }
 
+/// Starts a listen server on `port` and connects to it as blue.
+fn host_match(seed: u64, port: u16) -> Result<(EmbeddedServer, Game)> {
+    let addr: SocketAddr = (Ipv4Addr::UNSPECIFIED, port).into();
+    let mut server = spawn_host(
+        ServerConfig {
+            seed,
+            rules: MatchRules::networked(),
+            ..ServerConfig::default()
+        },
+        addr,
+        NetConfig::default(),
+    )
+    .with_context(|| format!("can't listen on UDP port {port}"))?;
+    let conns = std::mem::take(&mut server.connections);
+    let game = Game::connect(conns, || std::thread::sleep(Duration::from_millis(5)))?;
+    Ok((server, game))
+}
+
+/// This machine's address on the local network, for telling the other
+/// player where to join. Asks the OS which interface it would use to reach
+/// the outside; nothing is sent.
+fn lan_ip() -> Option<std::net::IpAddr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    // A reserved documentation address: only the route matters.
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
 pub fn run(options: Options) -> Result<()> {
     let event_loop = EventLoop::new().context("opening the window system")?;
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -89,14 +155,42 @@ struct App {
     error: Option<anyhow::Error>,
 }
 
-/// Everything that exists while the window is open. Fields drop in order:
-/// the game (and its connections) before the server, which then joins.
-struct Running {
+/// A match on screen. Fields drop in order: the game (and its connections)
+/// before the server, which then joins its thread.
+struct Session {
     game: Game,
+    renderer: Renderer,
+    tuning: TuningPanel,
+    kind: Kind,
+    /// The embedded server, when we run one (offline and hosting).
+    server: Option<EmbeddedServer>,
+}
+
+enum Kind {
+    Offline {
+        /// Who plays red now, and who will after the next restart (the
+        /// debug panel's choice).
+        opponent: Opponent,
+        next_opponent: Opponent,
+    },
+    Host {
+        /// Where the other player can join, for the waiting banner.
+        share: String,
+    },
+    Join,
+}
+
+/// Everything that exists while the window is open.
+struct Running {
+    /// The match on screen, if any. Without one: the connecting screen
+    /// while `joining`, else the menu.
+    session: Option<Session>,
+    joining: Option<PendingJoin>,
+    menu: MenuState,
+    options: Options,
     egui_renderer: egui_wgpu::Renderer,
     egui_state: egui_winit::State,
     egui_ctx: egui::Context,
-    renderer: Renderer,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
     /// sRGB view format for the scene; non-sRGB (if available) for egui.
@@ -108,15 +202,15 @@ struct Running {
     click_mode: ClickMode,
     /// Whether the crosshair cursor is showing.
     crosshair: bool,
-    tuning: TuningPanel,
     fps: FpsCounter,
     last_frame: Instant,
-    seed: u64,
-    /// Who plays red now, and who will after the next restart (the debug
-    /// panel's choice).
-    opponent: Opponent,
-    next_opponent: Opponent,
-    _server: EmbeddedServer,
+}
+
+/// What a frame asks of the event loop.
+#[derive(PartialEq)]
+enum Flow {
+    Continue,
+    Quit,
 }
 
 impl ApplicationHandler for App {
@@ -125,7 +219,7 @@ impl ApplicationHandler for App {
         if self.running.is_some() {
             return;
         }
-        match Running::new(event_loop, self.options) {
+        match Running::new(event_loop, self.options.clone()) {
             Ok(r) => self.running = Some(r),
             Err(e) => {
                 self.error = Some(e);
@@ -140,12 +234,14 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => r.resize(),
-            WindowEvent::RedrawRequested => {
-                if let Err(e) = r.frame() {
+            WindowEvent::RedrawRequested => match r.frame() {
+                Ok(Flow::Continue) => {}
+                Ok(Flow::Quit) => event_loop.exit(),
+                Err(e) => {
                     self.error = Some(e);
                     event_loop.exit();
                 }
-            }
+            },
             event => r.handle_input(&event, response.consumed),
         }
     }
@@ -165,12 +261,6 @@ impl ApplicationHandler for App {
 
 impl Running {
     fn new(event_loop: &ActiveEventLoop, options: Options) -> Result<Self> {
-        let Options {
-            seed,
-            vsync,
-            battle,
-            opponent,
-        } = options;
         let window = Arc::new(
             event_loop.create_window(
                 Window::default_attributes()
@@ -198,7 +288,7 @@ impl Running {
         };
         let scene_format = format.add_srgb_suffix();
         surface_config.format = format;
-        surface_config.present_mode = if vsync {
+        surface_config.present_mode = if options.vsync {
             wgpu::PresentMode::AutoVsync
         } else {
             wgpu::PresentMode::AutoNoVsync
@@ -218,22 +308,6 @@ impl Running {
             surface_config.present_mode
         );
 
-        let (server, mut game) = start_match(seed, opponent, SimConfig::default())?;
-        if battle {
-            game.update_view(Instant::now());
-            game.order_battle()?;
-        }
-
-        let renderer = Renderer::new(
-            &gpu.device,
-            scene_format,
-            (surface_config.width, surface_config.height),
-            &gpu.queue,
-            &game.map,
-            game.config.map.deep_depth,
-            gpu.wireframe,
-        );
-        let tuning = TuningPanel::new(&game.config);
         let egui_ctx = egui::Context::default();
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
@@ -252,12 +326,13 @@ impl Running {
                 ..Default::default()
             },
         );
-        Ok(Self {
-            game,
+        let mut running = Self {
+            session: None,
+            joining: None,
+            menu: MenuState::default(),
             egui_renderer,
             egui_state,
             egui_ctx,
-            renderer,
             surface,
             surface_config,
             scene_format,
@@ -270,14 +345,98 @@ impl Running {
             },
             click_mode: ClickMode::default(),
             crosshair: false,
-            tuning,
             fps: FpsCounter::default(),
             last_frame: Instant::now(),
-            seed,
+            options,
+        };
+        // A start that fails (port taken, bad address) lands on the menu
+        // with the reason.
+        let started = match running.options.start.clone() {
+            Start::Menu => Ok(()),
+            Start::Offline => running.start_offline(),
+            Start::Host(port) => running.start_host(port),
+            Start::Join { addr, bad_link } => running.start_join(&addr, bad_link),
+        };
+        if let Err(e) = started {
+            log::error!("{e:#}");
+            running.menu.notice = Some(format!("{e:#}"));
+        }
+        Ok(running)
+    }
+
+    /// Puts a match on screen.
+    fn open(&mut self, game: Game, kind: Kind, server: Option<EmbeddedServer>) {
+        let renderer = Renderer::new(
+            &self.gpu.device,
+            self.scene_format,
+            (self.surface_config.width, self.surface_config.height),
+            &self.gpu.queue,
+            &game.map,
+            game.config.map.deep_depth,
+            self.gpu.wireframe,
+        );
+        self.session = Some(Session {
+            tuning: TuningPanel::new(&game.config),
+            game,
+            renderer,
+            kind,
+            server,
+        });
+        self.joining = None;
+        self.menu.notice = None;
+        self.click_mode = ClickMode::default();
+        self.input.drag_start = None;
+    }
+
+    fn start_offline(&mut self) -> Result<()> {
+        let opponent = self.options.opponent;
+        let (server, mut game) = start_match(self.options.seed, opponent, SimConfig::default())?;
+        if self.options.battle {
+            game.update_view(Instant::now());
+            game.order_battle()?;
+        }
+        let kind = Kind::Offline {
             opponent,
             next_opponent: opponent,
-            _server: server,
-        })
+        };
+        self.open(game, kind, Some(server));
+        Ok(())
+    }
+
+    fn start_host(&mut self, port: u16) -> Result<()> {
+        let (server, game) = host_match(self.options.seed, port)?;
+        let port = server.addr.map_or(port, |a| a.port());
+        let share = match lan_ip() {
+            Some(ip) => SocketAddr::new(ip, port).to_string(),
+            None => format!("this computer's address, port {port}"),
+        };
+        log::info!("hosting; the other player joins at {share} (UDP)");
+        self.open(game, Kind::Host { share }, Some(server));
+        Ok(())
+    }
+
+    fn start_join(&mut self, addr: &str, bad_link: Option<LinkParams>) -> Result<()> {
+        self.joining = Some(PendingJoin::start(addr, bad_link)?);
+        self.menu.notice = None;
+        Ok(())
+    }
+
+    /// Ends the match on screen (or the join in progress) and shows the
+    /// menu, with `notice` if there is something to tell.
+    fn leave(&mut self, notice: Option<String>) {
+        // Dropping the session says goodbye: a joiner tells the server, a
+        // host's server tells the joiner.
+        self.session = None;
+        self.joining = None;
+        if let Some(notice) = &notice {
+            log::info!("{notice}");
+        }
+        self.menu.notice = notice;
+        self.click_mode = ClickMode::default();
+        self.input.drag_start = None;
+        if std::mem::take(&mut self.crosshair) {
+            self.window.set_cursor(CursorIcon::Default);
+        }
     }
 
     fn viewport(&self) -> Vec2 {
@@ -296,8 +455,11 @@ impl Running {
         self.surface_config.height = size.height;
         self.surface
             .configure(&self.gpu.device, &self.surface_config);
-        self.renderer
-            .resize(&self.gpu.device, (size.width, size.height));
+        if let Some(session) = &mut self.session {
+            session
+                .renderer
+                .resize(&self.gpu.device, (size.width, size.height));
+        }
     }
 
     fn egui_wants_pointer(&self) -> bool {
@@ -306,7 +468,14 @@ impl Running {
 
     fn handle_input(&mut self, event: &WindowEvent, egui_consumed: bool) {
         let now = Instant::now();
-        let proj = Projector::new(&self.game.camera, self.viewport());
+        let viewport = self.viewport();
+        let over_egui = self.egui_wants_pointer();
+        // The menu and the connecting screen are all egui.
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let game = &mut session.game;
+        let proj = Projector::new(&game.camera, viewport);
         match event {
             WindowEvent::Focused(f) => {
                 self.input.focused = *f;
@@ -322,7 +491,28 @@ impl Running {
                 match event.state {
                     ElementState::Pressed if !egui_consumed => {
                         if !event.repeat {
-                            self.key_pressed(code);
+                            // Order and UI keys. Panning keys are read
+                            // from `input.keys` each frame.
+                            match code {
+                                KeyCode::Escape => {
+                                    if !self.click_mode.cancel() {
+                                        game.selection.clear();
+                                    }
+                                }
+                                KeyCode::KeyA => {
+                                    self.click_mode.arm(!game.selection.ids().is_empty());
+                                }
+                                KeyCode::KeyS => {
+                                    game.order_stop();
+                                }
+                                KeyCode::KeyH => {
+                                    game.order_hold();
+                                }
+                                KeyCode::F2 if matches!(session.kind, Kind::Offline { .. }) => {
+                                    session.tuning.open = !session.tuning.open;
+                                }
+                                _ => {}
+                            }
                         }
                         self.input.keys.insert(code);
                     }
@@ -337,9 +527,7 @@ impl Running {
                 self.input.cursor_moved(position.x, position.y);
             }
             WindowEvent::CursorLeft { .. } => self.input.cursor = None,
-            WindowEvent::MouseWheel { delta, .. }
-                if !egui_consumed && !self.egui_wants_pointer() =>
-            {
+            WindowEvent::MouseWheel { delta, .. } if !egui_consumed && !over_egui => {
                 self.input.scroll += match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
@@ -349,13 +537,13 @@ impl Running {
                 let Some(cursor) = self.input.cursor else {
                     return;
                 };
-                let over_ui = egui_consumed || self.egui_wants_pointer();
+                let over_ui = egui_consumed || over_egui;
                 match (button, state) {
                     (MouseButton::Left, ElementState::Pressed) if !over_ui => {
                         match self.click_mode.left_press() {
                             ClickMode::AttackMove => {
-                                if let Some(g) = self.game.ground_at(&proj, cursor) {
-                                    self.game.order_attack_move(Vec2::new(g.x, g.z), now);
+                                if let Some(g) = game.ground_at(&proj, cursor) {
+                                    game.order_attack_move(Vec2::new(g.x, g.z), now);
                                 }
                             }
                             ClickMode::Select => self.input.drag_start = Some(cursor),
@@ -366,9 +554,9 @@ impl Running {
                         if let Some(start) = self.input.drag_start.take() {
                             let add = self.input.shift;
                             if start.distance(cursor) < DRAG_THRESHOLD_PX {
-                                self.game.click_select(&proj, cursor, add);
+                                game.click_select(&proj, cursor, add);
                             } else {
-                                self.game.box_select(
+                                game.box_select(
                                     &proj,
                                     ScreenRect::from_corners(start, cursor),
                                     add,
@@ -376,8 +564,12 @@ impl Running {
                             }
                         }
                     }
-                    (MouseButton::Right, ElementState::Pressed) if !over_ui => {
-                        self.right_click(&proj, cursor, now);
+                    // A right click cancels an armed attack-move; otherwise
+                    // it orders an attack (on an enemy) or a move.
+                    (MouseButton::Right, ElementState::Pressed)
+                        if !over_ui && !self.click_mode.cancel() =>
+                    {
+                        game.order_right_click(&proj, cursor, now);
                     }
                     _ => {}
                 }
@@ -386,45 +578,82 @@ impl Running {
         }
     }
 
-    /// A right click cancels an armed attack-move; otherwise it orders an
-    /// attack (on an enemy) or a move.
-    fn right_click(&mut self, proj: &Projector, cursor: Vec2, now: Instant) {
-        if !self.click_mode.cancel() {
-            self.game.order_right_click(proj, cursor, now);
-        }
-    }
-
-    /// Order and UI keys. Panning keys are read from `input.keys` each frame.
-    fn key_pressed(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Escape => {
-                if !self.click_mode.cancel() {
-                    self.game.selection.clear();
-                }
-            }
-            KeyCode::KeyA => self.click_mode.arm(!self.game.selection.ids().is_empty()),
-            KeyCode::KeyS => {
-                self.game.order_stop();
-            }
-            KeyCode::KeyH => {
-                self.game.order_hold();
-            }
-            KeyCode::F2 => self.tuning.open = !self.tuning.open,
-            _ => {}
-        }
-    }
-
-    fn frame(&mut self) -> Result<()> {
+    fn frame(&mut self) -> Result<Flow> {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
         self.fps.tick(dt);
 
-        if !self.game.poll(now) {
-            bail!("the embedded server stopped");
+        // A join in progress: has the server answered?
+        if let Some(pending) = self.joining.take() {
+            match pending.poll() {
+                Ok(Joining::Waiting(pending)) => self.joining = Some(pending),
+                Ok(Joining::Welcomed(conn, welcome)) => match Game::joined(conn, welcome) {
+                    Ok(game) => self.open(game, Kind::Join, None),
+                    Err(e) => self.leave(Some(format!("Couldn't join: {e:#}"))),
+                },
+                Err(lost) => self.leave(Some(format!("Couldn't join: {lost}"))),
+            }
         }
+        // A match whose server has gone or sent us away ends here.
+        let lost = self
+            .session
+            .as_mut()
+            .and_then(|session| session.game.poll(now).err());
+        if let Some(lost) = lost {
+            self.leave(Some(format!("The match ended: {lost}.")));
+        }
+        if self.session.is_some() {
+            self.frame_match(now, dt)?;
+            return Ok(Flow::Continue);
+        }
+
+        // The menu, or the connecting screen.
+        let raw_input = self.egui_state.take_egui_input(&self.window);
+        let (menu, joining) = (&mut self.menu, &self.joining);
+        let (mut choice, mut cancel) = (None, false);
+        let output = self.egui_ctx.run_ui(raw_input, |ui| {
+            let ctx = ui.ctx().clone();
+            match joining {
+                Some(pending) => cancel = menu::connecting(&ctx, &pending.addr),
+                None => choice = menu::show(&ctx, menu),
+            }
+        });
+        if cancel {
+            self.leave(None);
+        }
+        let started = match choice {
+            None => Ok(()),
+            Some(MenuChoice::Quit) => return Ok(Flow::Quit),
+            Some(MenuChoice::PlayAi) => {
+                self.options.opponent = Opponent::Ai;
+                self.start_offline()
+            }
+            Some(MenuChoice::Host(port)) => self.start_host(port),
+            Some(MenuChoice::Join(addr)) => self.start_join(&addr, None),
+        };
+        if let Err(e) = started {
+            log::error!("{e:#}");
+            self.menu.notice = Some(format!("{e:#}"));
+        }
+        self.present(output, now, None)?;
+        Ok(Flow::Continue)
+    }
+
+    /// One frame of a match: input, the view, the UI, and what the UI
+    /// asked for.
+    fn frame_match(&mut self, now: Instant, dt: f32) -> Result<()> {
         let viewport = self.viewport();
-        let game = &mut self.game;
+        let Some(session) = &mut self.session else {
+            return Ok(());
+        };
+        let Session {
+            game,
+            renderer,
+            tuning,
+            kind,
+            ..
+        } = session;
         game.camera.zoom(std::mem::take(&mut self.input.scroll));
         let pan = self.input.pan(viewport, game.camera.params.edge_pan_px);
         game.camera.update(dt, pan, game.map.terrain());
@@ -460,7 +689,7 @@ impl Running {
             sim_tick: game.buffer.latest().map(|s| s.tick),
             render_tick: game.view.server_time * hills_sim::TICK_HZ as f64,
             buffered: game.buffer.len(),
-            interp_delay_ms: game.buffer.params().interp_delay * 1000.0,
+            interp_delay_ms: game.buffer.delay() * 1000.0,
             lag_ms: game.buffer.lag(now).as_secs_f64() * 1000.0,
             underruns: game.buffer.underruns,
             clock_snaps: game.buffer.snaps,
@@ -471,15 +700,32 @@ impl Running {
             projectiles: game.view.projectiles.len(),
             slope_mult: cursor_ground
                 .and_then(|p| game.slope_multiplier_toward(Vec2::new(p.x, p.z))),
+            net: game.net_stats(),
         };
-        let outcome = game.view.outcome;
+        let result = game.result();
         let my_team = game.me().team();
-        let tuning = &mut self.tuning;
-        let (mut tuned, mut restart) = (None, false);
+        // What the top banner says while the match isn't running.
+        let banner: Vec<String> = match (game.match_state(), &*kind) {
+            (MatchState::Waiting, Kind::Host { share }) => vec![
+                "Waiting for an opponent".into(),
+                format!("They can join at {share}"),
+            ],
+            (MatchState::Waiting, _) => vec!["Waiting for the other player".into()],
+            (MatchState::Starting { .. }, _) => {
+                let secs = game.starts_in(now).unwrap_or(0.0).ceil().max(1.0);
+                vec![format!("Starting in {secs:.0}")]
+            }
+            _ => Vec::new(),
+        };
+        let (mut tuned, mut restart, mut leave) = (None, false, false);
         let mut show_paths = game.show_paths();
-        let next_opponent = &mut self.next_opponent;
         let mut seat = game.active_seat();
-        let seats = game.conns.len();
+        let seats = game.seats();
+        // Offline only: a network match takes no debug messages.
+        let mut next_opponent = match kind {
+            Kind::Offline { next_opponent, .. } => Some(next_opponent),
+            _ => None,
+        };
         let drag = self
             .input
             .drag_start
@@ -487,8 +733,8 @@ impl Running {
             .map(|(a, b)| ScreenRect::from_corners(a, b))
             .filter(|r| r.size().max_element() >= DRAG_THRESHOLD_PX);
         let raw_input = self.egui_state.take_egui_input(&self.window);
-        let wireframe_supported = self.renderer.wireframe_supported();
-        let mut output = self.egui_ctx.run_ui(raw_input, |ui| {
+        let wireframe_supported = renderer.wireframe_supported();
+        let output = self.egui_ctx.run_ui(raw_input, |ui| {
             let ctx = ui.ctx().clone();
             debug_ui::show(
                 &ctx,
@@ -496,18 +742,34 @@ impl Running {
                 DebugToggles {
                     contours: &mut game.contours,
                     shadows: &mut game.shadows,
-                    paths: &mut show_paths,
-                    opponent: &mut *next_opponent,
-                    restart: &mut restart,
                     wireframe: &mut game.wireframe,
                     wireframe_supported,
-                    seat: &mut seat,
-                    seats,
-                    tuning: &mut tuning.open,
+                    leave: &mut leave,
+                    offline: next_opponent.as_deref_mut().map(|opponent| OfflineToggles {
+                        paths: &mut show_paths,
+                        opponent,
+                        restart: &mut restart,
+                        seat: &mut seat,
+                        seats,
+                        tuning: &mut tuning.open,
+                    }),
                 },
             );
-            tuned = tuning.show(&ctx, &game.config);
-            restart |= debug_ui::match_over(&ctx, outcome, my_team);
+            let offline = next_opponent.is_some();
+            if offline {
+                tuned = tuning.show(&ctx, &game.config);
+            }
+            match result {
+                Some((outcome, forfeit)) => {
+                    match debug_ui::match_over(&ctx, outcome, forfeit, my_team, offline) {
+                        OverChoice::Restart => restart = true,
+                        OverChoice::Leave => leave = true,
+                        OverChoice::None => {}
+                    }
+                }
+                None if !banner.is_empty() => debug_ui::status(&ctx, &banner),
+                None => {}
+            }
             if let Some((cursor, bonus)) = hover {
                 let ppp = ctx.pixels_per_point();
                 let at = egui::pos2(cursor.x / ppp + 16.0, cursor.y / ppp + 8.0);
@@ -557,25 +819,50 @@ impl Running {
             game.config = config;
         }
         game.set_show_paths(show_paths)?;
-        if restart && self.next_opponent != self.opponent {
-            // A different opponent means different seats: start a fresh
-            // server (same seed and tuning, so the same map) and carry the
-            // view over.
-            let (server, mut fresh) =
-                start_match(self.seed, self.next_opponent, self.game.config.clone())?;
-            fresh.camera = self.game.camera.clone();
-            fresh.contours = self.game.contours;
-            fresh.shadows = self.game.shadows;
-            fresh.wireframe = self.game.wireframe;
-            fresh.set_show_paths(show_paths)?;
-            // The old game's connections go before its server.
-            self.game = fresh;
-            self._server = server;
-            self.opponent = self.next_opponent;
-        } else if restart {
-            self.game.send_debug(ClientMsg::DebugRestart)?;
-            self.game.selection.clear();
+        if let (
+            true,
+            Kind::Offline {
+                opponent,
+                next_opponent,
+            },
+        ) = (restart, &mut *kind)
+        {
+            if next_opponent != opponent {
+                // A different opponent means different seats: start a
+                // fresh server (same seed and tuning, so the same map) and
+                // carry the view over.
+                let (server, mut fresh) =
+                    start_match(self.options.seed, *next_opponent, game.config.clone())?;
+                fresh.camera = game.camera.clone();
+                fresh.contours = game.contours;
+                fresh.shadows = game.shadows;
+                fresh.wireframe = game.wireframe;
+                fresh.set_show_paths(show_paths)?;
+                *opponent = *next_opponent;
+                // The old game's connections go before its server.
+                session.game = fresh;
+                session.server = Some(server);
+            } else {
+                game.send_debug(ClientMsg::DebugRestart)?;
+                game.selection.clear();
+            }
         }
+        if leave {
+            self.leave(None);
+            // The menu draws from the next frame on.
+            return self.present(output, now, None);
+        }
+        self.present(output, now, Some(proj.view_proj))
+    }
+
+    /// Paints the frame: the match (if `scene` gives its camera matrix)
+    /// or the backdrop, then the UI on top.
+    fn present(
+        &mut self,
+        mut output: egui::FullOutput,
+        now: Instant,
+        scene: Option<Mat4>,
+    ) -> Result<()> {
         self.egui_state
             .handle_platform_output(&self.window, output.platform_output);
         let paint_jobs = self
@@ -629,22 +916,27 @@ impl Running {
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
         let mut encoder = device.create_command_encoder(&Default::default());
-        let (units, overlay) = self.game.scene(now, self.game.camera.eye());
-        self.renderer.draw(
-            device,
-            queue,
-            &mut encoder,
-            &scene_view,
-            &Scene {
-                view_proj: proj.view_proj,
-                camera_pos: self.game.camera.eye(),
-                contours: self.game.contours,
-                shadows: self.game.shadows,
-                wireframe: self.game.wireframe,
-                units: &units,
-                overlay: &overlay,
-            },
-        );
+        let session = self.session.as_mut().zip(scene);
+        let drew_scene = session.is_some();
+        if let Some((session, view_proj)) = session {
+            let game = &session.game;
+            let (units, overlay) = game.scene(now, game.camera.eye());
+            session.renderer.draw(
+                device,
+                queue,
+                &mut encoder,
+                &scene_view,
+                &Scene {
+                    view_proj,
+                    camera_pos: game.camera.eye(),
+                    contours: game.contours,
+                    shadows: game.shadows,
+                    wireframe: game.wireframe,
+                    units: &units,
+                    overlay: &overlay,
+                },
+            );
+        }
 
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [self.surface_config.width, self.surface_config.height],
@@ -662,7 +954,12 @@ impl Running {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
+                            // Over the match, or over a plain backdrop.
+                            load: if drew_scene {
+                                wgpu::LoadOp::Load
+                            } else {
+                                wgpu::LoadOp::Clear(BACKDROP)
+                            },
                             store: wgpu::StoreOp::Store,
                         },
                     })],

@@ -1149,6 +1149,7 @@ dependencies = [
  "env_logger",
  "glam",
  "gltf",
+ "hills-net",
  "hills-proto",
  "hills-server",
  "hills-sim",
