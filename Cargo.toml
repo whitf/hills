@@ -49,6 +49,8 @@ egui-wgpu = { version = "0.38", features = ["winit"] }
 egui-winit = { version = "0.38", default-features = false, features = ["wayland", "x11", "links"] }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
+# Sound: the cpal backend and WAV (PCM) decoding only.
+kira = { version = "0.12", default-features = false, features = ["cpal", "wav", "pcm"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Models are single .glb files with no textures, so no "import" feature.
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }

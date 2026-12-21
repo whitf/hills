@@ -86,6 +86,8 @@ pub struct DebugToggles<'a> {
     pub shadows: &'a mut bool,
     pub wireframe: &'a mut bool,
     pub wireframe_supported: bool,
+    /// Sound volume, 0 to 1.
+    pub volume: &'a mut f32,
     /// Set when "Leave match" is clicked.
     pub leave: &'a mut bool,
     /// The controls only offline play has: a network match takes no debug
@@ -193,6 +195,7 @@ pub fn show(ctx: &egui::Context, stats: &DebugStats, toggles: DebugToggles) {
                 }
                 ui.checkbox(off.tuning, "tuning window (F2)");
             }
+            crate::menu::volume_slider(ui, toggles.volume);
             if ui.button("Leave match").clicked() {
                 *toggles.leave = true;
             }

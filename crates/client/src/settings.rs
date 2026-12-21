@@ -11,6 +11,8 @@ pub struct Settings {
     pub join_addr: String,
     /// The last port hosted on.
     pub host_port: String,
+    /// Sound volume, 0 (off) to 1.
+    pub volume: f32,
 }
 
 impl Default for Settings {
@@ -18,6 +20,7 @@ impl Default for Settings {
         Self {
             join_addr: "127.0.0.1".into(),
             host_port: DEFAULT_PORT.to_string(),
+            volume: 0.6,
         }
     }
 }
@@ -38,6 +41,13 @@ impl Settings {
             match key.trim() {
                 "join_addr" => settings.join_addr = value.to_string(),
                 "host_port" => settings.host_port = value.to_string(),
+                "volume" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        settings.volume = v.clamp(0.0, 1.0);
+                    }
+                }
                 _ => {}
             }
         }
@@ -46,9 +56,10 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "join_addr = {}\nhost_port = {}\n",
+            "join_addr = {}\nhost_port = {}\nvolume = {:.2}\n",
             self.join_addr.trim(),
-            self.host_port.trim()
+            self.host_port.trim(),
+            self.volume
         )
     }
 
@@ -96,6 +107,7 @@ mod tests {
         let settings = Settings {
             join_addr: "192.168.1.20:5000".into(),
             host_port: "5000".into(),
+            volume: 0.25,
         };
         assert_eq!(Settings::parse(&settings.to_text()), settings);
     }
@@ -105,9 +117,12 @@ mod tests {
         let defaults = Settings::default();
         assert_eq!(Settings::parse(""), defaults);
         assert_eq!(
-            Settings::parse("nonsense\nvolume = 3\njoin_addr =\n"),
+            Settings::parse("nonsense\nvolume = loud\ncolor = 3\njoin_addr =\n"),
             defaults
         );
+        // Out of range is pulled in.
+        assert_eq!(Settings::parse("volume = 3").volume, 1.0);
+        assert_eq!(Settings::parse("volume = -1").volume, 0.0);
         let partial = Settings::parse("  host_port=1234  \n");
         assert_eq!(partial.host_port, "1234");
         assert_eq!(partial.join_addr, defaults.join_addr);

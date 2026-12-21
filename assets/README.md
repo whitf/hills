@@ -4,6 +4,12 @@
 Python scripts in `src/`, one script per model, and both are committed:
 building the game never needs Blender.
 
+`sounds/*.wav` are the game's sounds: short placeholders synthesized by
+`src/sounds.py` (plain Python with numpy, no Blender), also committed.
+`assets/build.sh sounds` rebuilds them; `cargo test -p hills-client
+committed_sounds` checks that they load. The game maps them to events in
+`crates/client/src/audio.rs`. A missing sound is logged and stays silent.
+
 ## Rebuilding
 
 ```sh
