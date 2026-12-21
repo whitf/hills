@@ -5,7 +5,9 @@ use std::collections::VecDeque;
 use std::net::{SocketAddr, ToSocketAddrs};
 
 use anyhow::{Context, Result, bail};
-use hills_net::{BadLink, ConnState, DEFAULT_PORT, LinkParams, NetClient, NetConfig, NetStats};
+use hills_net::{
+    BadLink, ConnState, DEFAULT_PORT, LinkParams, NetClient, NetConfig, NetStats, PlayerKey,
+};
 use hills_proto::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
 use hills_server::LocalConnection;
 use hills_sim::PlayerId;
@@ -140,8 +142,9 @@ pub struct PendingJoin {
 }
 
 impl PendingJoin {
-    /// Starts connecting to `addr`, through a simulated bad link if asked.
-    pub fn start(addr: &str, bad_link: Option<LinkParams>) -> Result<Self> {
+    /// Starts connecting to `addr` as the player with `key`, through a
+    /// simulated bad link if asked.
+    pub fn start(addr: &str, key: PlayerKey, bad_link: Option<LinkParams>) -> Result<Self> {
         let server = resolve(addr)?;
         let bad_link = bad_link
             .map(|params| BadLink::spawn(server, params, 1))
@@ -149,7 +152,8 @@ impl PendingJoin {
             .context("starting the simulated bad link")?;
         let target = bad_link.as_ref().map_or(server, BadLink::addr);
         let mut client = Box::new(
-            NetClient::connect(target, NetConfig::default()).context("opening a UDP socket")?,
+            NetClient::connect(target, key, NetConfig::default())
+                .context("opening a UDP socket")?,
         );
         client.send(&ClientMsg::Hello {
             protocol_version: PROTOCOL_VERSION,

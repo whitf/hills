@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use glam::{Mat4, Vec2};
-use hills_net::LinkParams;
+use hills_net::{LinkParams, PlayerKey};
 use hills_proto::{ClientMsg, MATCH_FULL, MatchState};
 use hills_server::{
     AiConfig, EmbeddedServer, MatchRules, NetConfig, Seat, ServerConfig, spawn_embedded, spawn_host,
@@ -216,6 +216,8 @@ struct Running {
     joining: Option<PendingJoin>,
     /// Set from the start of a join until it succeeds or is given up.
     attempt: Option<JoinAttempt>,
+    /// Who we are to a server we join (see [`PlayerKey`]).
+    player_key: PlayerKey,
     menu: MenuState,
     options: Options,
     egui_renderer: egui_wgpu::Renderer,
@@ -365,6 +367,7 @@ impl Running {
             session: None,
             joining: None,
             attempt: None,
+            player_key: crate::settings::player_key(),
             audio: Audio::new(&mesh::assets_dir(), settings.volume),
             volume_unsaved: false,
             menu: MenuState::from(&settings),
@@ -457,7 +460,7 @@ impl Running {
     }
 
     fn start_join(&mut self, addr: &str, bad_link: Option<LinkParams>) -> Result<()> {
-        self.joining = Some(PendingJoin::start(addr, bad_link)?);
+        self.joining = Some(PendingJoin::start(addr, self.player_key, bad_link)?);
         self.attempt = Some(JoinAttempt {
             addr: addr.to_string(),
             bad_link,
@@ -708,7 +711,7 @@ impl Running {
             && attempt.retry_at.is_some_and(|at| now >= at)
         {
             attempt.retry_at = None;
-            match PendingJoin::start(&attempt.addr, attempt.bad_link) {
+            match PendingJoin::start(&attempt.addr, self.player_key, attempt.bad_link) {
                 Ok(pending) => self.joining = Some(pending),
                 Err(e) => self.leave(Some(format!("Couldn't join: {e:#}"))),
             }

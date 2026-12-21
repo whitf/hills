@@ -10,7 +10,8 @@ use renet::{RenetServer, ServerEvent};
 use renet_netcode::{NetcodeServerTransport, ServerAuthentication, ServerConfig};
 
 use crate::{
-    CHANNEL_RELIABLE, CHANNEL_SNAPSHOTS, NETCODE_PROTOCOL_ID, NetConfig, connection_config,
+    CHANNEL_RELIABLE, CHANNEL_SNAPSHOTS, NETCODE_PROTOCOL_ID, NetConfig, PlayerKey,
+    connection_config,
 };
 
 /// A connection's id, chosen by the client. Unique among the connections of
@@ -183,6 +184,22 @@ impl NetServer {
     /// The connection's remote address, if it's connected.
     pub fn client_addr(&self, id: ClientId) -> Option<SocketAddr> {
         self.transport.client_addr(id)
+    }
+
+    /// The key the connection's client gave (see [`PlayerKey`]), if it's
+    /// connected and gave one.
+    pub fn client_key(&self, id: ClientId) -> Option<PlayerKey> {
+        crate::key_from_user_data(&self.transport.user_data(id)?)
+    }
+
+    /// How long ago the connection's last packet arrived, if it's
+    /// connected.
+    pub fn silence(&self, id: ClientId) -> Option<Duration> {
+        self.transport.time_since_last_received_packet(id)
+    }
+
+    pub fn config(&self) -> &NetConfig {
+        &self.config
     }
 
     /// Round-trip time to a client.

@@ -22,6 +22,12 @@ mod server;
 
 pub use bad_link::{BadLink, LinkParams};
 pub use client::{ConnState, NetClient, NetStats};
+
+/// Tells one game installation from another, so a server can give a
+/// player who dropped out their seat back. Chosen at random by the client
+/// and sent with every connection; never zero. Like everything else it
+/// crosses the network in the clear.
+pub type PlayerKey = std::num::NonZeroU64;
 pub use server::{ClientId, LeaveReason, NetEvent, NetServer};
 
 /// The UDP port a server listens on unless told otherwise.
@@ -46,6 +52,11 @@ pub struct NetConfig {
     /// A peer that hasn't been heard from for this long is gone. Must be
     /// under 15 s, the handshake layer's own limit.
     pub timeout: Duration,
+    /// A connection this quiet may be replaced by a new one with the same
+    /// [`PlayerKey`]: the player restarted the game before we noticed the
+    /// old connection was dead. Well above the gap between a healthy
+    /// client's packets.
+    pub replace_after: Duration,
     /// How long a connection that was told to leave is kept open so the
     /// reason can reach it.
     pub kick_grace: Duration,
@@ -58,6 +69,7 @@ impl Default for NetConfig {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(10),
+            replace_after: Duration::from_secs(2),
             kick_grace: Duration::from_secs(2),
             max_connections: 8,
         }
@@ -84,4 +96,18 @@ fn connection_config() -> ConnectionConfig {
         client_channels_config: vec![reliable(256 * 1024)],
         ..ConnectionConfig::default()
     }
+}
+
+/// The handshake carries 256 bytes of the client's choosing; the key is the
+/// first eight.
+fn key_to_user_data(key: PlayerKey) -> [u8; 256] {
+    let mut data = [0; 256];
+    data[..8].copy_from_slice(&key.get().to_le_bytes());
+    data
+}
+
+fn key_from_user_data(data: &[u8; 256]) -> Option<PlayerKey> {
+    let mut bytes = [0; 8];
+    bytes.copy_from_slice(&data[..8]);
+    PlayerKey::new(u64::from_le_bytes(bytes))
 }

@@ -195,6 +195,7 @@ impl Army {
 /// The computer player for one team.
 pub struct Ai {
     team: Team,
+    seed: u64,
     config: AiConfig,
     rng: ChaCha8Rng,
     /// `+1` for team A, `-1` for team B: world = view × this, and back.
@@ -212,6 +213,7 @@ impl Ai {
     pub fn new(team: Team, seed: u64, config: AiConfig) -> Self {
         Self {
             team,
+            seed,
             rng: ChaCha8Rng::seed_from_u64(seed ^ 0x6169_u64.rotate_left(48)),
             view: match team {
                 Team::A => 1.0,
@@ -222,6 +224,11 @@ impl Ai {
             rally: Vec2::ZERO,
             advance: None,
         }
+    }
+
+    /// The seed its random choices come from.
+    pub fn seed(&self) -> u64 {
+        self.seed
     }
 
     pub fn team(&self) -> Team {

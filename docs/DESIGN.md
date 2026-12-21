@@ -136,8 +136,9 @@ M3 plan.
   another map. The match starts 3 seconds after both have said they are
   ready.
 - A player who quits forfeits and the other player wins.
-- A player whose connection drops has 30 seconds to rejoin (from the same
-  address). Play goes on meanwhile and their units keep their last
+- A player whose connection drops has 30 seconds to rejoin (with the same
+  installation of the game), counted from when they were last heard
+  from. Play goes on meanwhile and their units keep their last
   orders. If they don't make it back, they forfeit.
 - After a match, if both ask for a rematch, they play again on the next
   map with sides swapped.

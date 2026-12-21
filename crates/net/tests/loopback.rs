@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use hills_net::{
     BadLink, ConnState, LeaveReason, LinkParams, NetClient, NetConfig, NetEvent, NetServer,
+    PlayerKey,
 };
 use hills_proto::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Snapshot};
 use hills_sim::{PlayerId, SimConfig, Team, UnitId};
@@ -19,6 +20,10 @@ fn quick() -> NetConfig {
         kick_grace: Duration::from_millis(200),
         ..NetConfig::default()
     }
+}
+
+fn key() -> PlayerKey {
+    PlayerKey::new(0x5eed).unwrap()
 }
 
 fn hello() -> ClientMsg {
@@ -52,7 +57,7 @@ impl Pair {
         let server = NetServer::bind(localhost(), config.clone()).unwrap();
         let target = via.map_or(server.local_addr(), BadLink::addr);
         Self {
-            client: NetClient::connect(target, config.clone()).unwrap(),
+            client: NetClient::connect(target, key(), config.clone()).unwrap(),
             server,
             events: Vec::new(),
             msgs: Vec::new(),
@@ -127,6 +132,15 @@ fn messages_cross_both_ways_and_the_welcome_comes_first() {
 }
 
 #[test]
+fn the_server_learns_the_clients_key() {
+    let mut p = Pair::new(&quick(), None);
+    let id = p.connected_id();
+    assert_eq!(p.server.client_key(id), Some(key()));
+    assert!(p.server.silence(id).unwrap() < SECOND);
+    assert_eq!(p.server.client_key(id + 1), None);
+}
+
+#[test]
 fn closing_the_client_is_noticed_at_once() {
     let mut p = Pair::new(&quick(), None);
     p.connected_id();
@@ -176,7 +190,7 @@ fn a_silent_or_missing_server_ends_the_connection_with_a_reason() {
 
     // Nobody is listening at all.
     let nobody = UdpSocket::bind(localhost()).unwrap();
-    let mut client = NetClient::connect(nobody.local_addr().unwrap(), config).unwrap();
+    let mut client = NetClient::connect(nobody.local_addr().unwrap(), key(), config).unwrap();
     let deadline = Instant::now() + 5 * SECOND;
     while !matches!(client.state(), ConnState::Disconnected(_)) {
         assert!(Instant::now() < deadline, "the client never gave up");
@@ -255,7 +269,7 @@ fn a_bad_link_delays_and_drops_but_reliable_messages_all_arrive_in_order() {
     };
     let link = BadLink::spawn(server.local_addr(), params, 42).unwrap();
     let mut p = Pair {
-        client: NetClient::connect(link.addr(), config).unwrap(),
+        client: NetClient::connect(link.addr(), key(), config).unwrap(),
         server,
         events: Vec::new(),
         msgs: Vec::new(),

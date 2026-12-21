@@ -9,7 +9,8 @@ use renet::RenetClient;
 use renet_netcode::{ClientAuthentication, NetcodeClientTransport, NetcodeDisconnectReason};
 
 use crate::{
-    CHANNEL_RELIABLE, CHANNEL_SNAPSHOTS, NETCODE_PROTOCOL_ID, NetConfig, connection_config,
+    CHANNEL_RELIABLE, CHANNEL_SNAPSHOTS, NETCODE_PROTOCOL_ID, NetConfig, PlayerKey,
+    connection_config,
 };
 
 /// Where a connection stands.
@@ -52,14 +53,15 @@ pub struct NetClient {
 
 impl NetClient {
     /// Starts connecting. Nothing has been heard from the server yet when
-    /// this returns; watch [`NetClient::state`].
-    pub fn connect(server: SocketAddr, config: NetConfig) -> io::Result<Self> {
+    /// this returns; watch [`NetClient::state`]. `key` says who we are (see
+    /// [`PlayerKey`]): connect with the same one to get a seat back.
+    pub fn connect(server: SocketAddr, key: PlayerKey, config: NetConfig) -> io::Result<Self> {
         let bind: SocketAddr = if server.is_ipv4() {
             (Ipv4Addr::UNSPECIFIED, 0).into()
         } else {
             (Ipv6Addr::UNSPECIFIED, 0).into()
         };
-        Self::connect_from(bind, server, config)
+        Self::connect_from(bind, server, key, config)
     }
 
     /// Like [`connect`](Self::connect), from a chosen local address (to
@@ -67,6 +69,7 @@ impl NetClient {
     pub fn connect_from(
         local: SocketAddr,
         server: SocketAddr,
+        key: PlayerKey,
         config: NetConfig,
     ) -> io::Result<Self> {
         let socket = UdpSocket::bind(local)?;
@@ -84,7 +87,7 @@ impl NetClient {
                 protocol_id: NETCODE_PROTOCOL_ID,
                 client_id,
                 server_addr: server,
-                user_data: None,
+                user_data: Some(crate::key_to_user_data(key)),
             },
             socket,
         )

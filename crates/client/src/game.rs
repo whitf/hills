@@ -982,7 +982,7 @@ mod tests {
 
     /// Joins the server at `addr`, ticking it until the welcome arrives.
     fn join(server: &mut Server<NetTransport>, addr: &str) -> Game {
-        let mut pending = PendingJoin::start(addr, None).unwrap();
+        let mut pending = PendingJoin::start(addr, crate::settings::random_key(), None).unwrap();
         for _ in 0..2000 {
             server.tick();
             match pending.poll().expect("refused") {
