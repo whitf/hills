@@ -166,14 +166,39 @@ phase 4: it may live in the server's messages instead).
 
 ### Phase 2 — `hills-net`
 
-- [ ] Channel setup, protocol id (from `PROTOCOL_VERSION` and a build
-  tag), default port.
-- [ ] `NetTransport` implements the server's `Transport`: maps renet
-  client ids to seats, reports joins and leaves.
-- [ ] `NetClient`: connect, send `ClientMsg`, poll `ServerMsg`, connection
-  state, ping/loss/byte counters.
-- [ ] The simulated bad link: wraps either end and delays, jitters and
-  drops packets from a seeded RNG, for tests.
+- [x] `renet` 2.0 and `renet_netcode` 2.0 build on our Rust version and
+  are in `[workspace.dependencies]`. Two reliable channels (one each way)
+  and an unreliable one for snapshots. `DEFAULT_PORT` 47800.
+- [x] `NetServer`: binds a socket, reports connections, messages and
+  disconnections with a reason (left, timed out, kicked, failed), sends,
+  and can `kick` a connection after a grace period so a message saying
+  why still reaches it. *Seats are not its business: `hills-server` maps
+  connections to seats in phase 3, because the `Transport` trait lives
+  there and `hills-net` must not depend on the server.*
+- [x] `NetClient`: connect, send, poll, a state with a reason fit to show
+  the player ("no answer from the server", "the server stopped
+  responding", "the server closed the connection"), and ping, loss and
+  bytes per second. Snapshots that overtake the welcome are dropped, so
+  the welcome is always first.
+- [x] `BadLink`: a UDP relay on localhost that delays, jitters and drops
+  packets from a seed. It relays datagrams, so the whole real stack runs
+  through it.
+- [x] Loopback tests over real sockets (8): messages both ways, a closed
+  client noticed at once, silent client and silent or missing server
+  time out, a dropped server tells its clients, a kicked client gets its
+  message first, stray packets ignored, and through a bad link (50 ms,
+  ±20 ms, 10% loss) every reliable message arrives in order.
+
+*Found while reading `renet_netcode`:*
+
+- *Its handshake drops a client with a different protocol id without an
+  answer, so the id is a constant and the version check is ours (a
+  refusal message in phase 3).*
+- *Unsecure mode has a fixed 15 s timeout. Ours (`NetConfig::timeout`,
+  10 s) runs on top and is the one that fires; it can be changed in one
+  place but not raised past 15 s without secure mode.*
+- *Unsecure mode doesn't check the address a client used, so a host
+  behind a forwarded port works without knowing its public address.*
 
 ### Phase 3 — the server listens
 
