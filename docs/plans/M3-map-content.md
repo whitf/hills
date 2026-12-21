@@ -447,3 +447,17 @@ progress every 10 s, for tuning.*
 and zooming; changing the opponent in the debug panel and pressing
 "Restart match"; whether units, trees and buildings read clearly at
 playing distance; a match against the AI.*
+
+## After M3: flatter river banks (2026-12-20)
+
+At the user's request the river no longer cuts a canyon through the
+central ridge. `carve_river` now shapes a short bank up to
+`bank_height` (0.5 m) above the water and then a valley floor that eases
+up to the natural terrain over `valley_width` (60 m) on each side; both
+are new `MapParams`. Every map's heights change near the river (seeds
+give different maps than before). All tests still pass. The AI results
+above were measured on the old maps; on the new ones the AI still beats
+a passive army 10/10 and the M2 behavior 20/20, and mirrored AI battles
+are still exact draws. The ablation now reads: no focus fire 20–0, no
+retreat 14–6, no high ground 14–6, kiting on 20 identical draws. The
+reference screenshots were retaken.

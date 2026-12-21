@@ -98,7 +98,7 @@ war exists. Deferred.
 | Feature | Blocks movement | Blocks projectiles | Notes |
 |---|---|---|---|
 | Trees | yes | no (for now) | Clumps of 5–10. Soft cover: they shape movement, not fire. |
-| Water | yes (deep) / slows (shallow, ×0.5) | no | A winding river crosses the map between the armies, with three fords. A unit in a ford stands low, so it also takes the elevation penalty. |
+| Water | yes (deep) / slows (shallow, ×0.5) | no | A winding river crosses the map between the armies, with three fords. It runs through a broad, gentle valley with low, flat banks (not a canyon), so the high ground is back from the water. A unit in a ford stands low, so it also takes the elevation penalty. |
 | Ruins (low walls) | yes | no | Two or three wall segments on the sides of a square. Cover for movement only. |
 | Buildings (houses, towers) | yes | yes | Hard cover. Units don't target or fire at an enemy behind one. |
 
