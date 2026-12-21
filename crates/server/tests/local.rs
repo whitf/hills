@@ -184,7 +184,10 @@ fn a_fight_shows_up_in_snapshots() {
             };
             saw_projectile |= !s.projectiles.is_empty();
             saw_damage |= s.units.iter().any(|u| u.hp < 100.0);
-            saw_hit |= s.events.iter().any(|e| matches!(e, Event::Hit { .. }));
+            saw_hit |= s
+                .events
+                .iter()
+                .any(|e| matches!(e.event, Event::Hit { .. }));
         }
         drain(&conns[1]);
         if saw_projectile && saw_damage && saw_hit {

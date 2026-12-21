@@ -19,6 +19,7 @@ hills-server = { path = "crates/server" }
 
 glam = { version = "0.34", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
 noise = "0.9"
 # No thread_rng or OS entropy: the sim must only use seeded RNGs.
 rand = { version = "0.10", default-features = false, features = ["std"] }

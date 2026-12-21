@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use hills_ai::{Ai, AiConfig};
-use hills_proto::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Snapshot, UnitPath};
+use hills_proto::{
+    ClientMsg, Command, EVENT_HISTORY_TICKS, PROTOCOL_VERSION, ServerMsg, Snapshot, TimedEvent,
+    UnitPath,
+};
 use hills_sim::{PlayerId, Sim, SimConfig, TICK_HZ, Team};
 
 use crate::transport::Transport;
@@ -76,6 +79,8 @@ pub struct Server<T: Transport> {
     ais: Vec<Ai>,
     /// Players that asked for their units' paths (debug only).
     path_watchers: Vec<PlayerId>,
+    /// Events of the last [`EVENT_HISTORY_TICKS`] ticks, oldest first.
+    recent_events: Vec<TimedEvent>,
 }
 
 impl<T: Transport> Server<T> {
@@ -89,6 +94,7 @@ impl<T: Transport> Server<T> {
             clients: Vec::new(),
             ais,
             path_watchers: Vec::new(),
+            recent_events: Vec::new(),
         }
     }
 
@@ -126,7 +132,13 @@ impl<T: Transport> Server<T> {
             }
         }
         self.sim.step();
-        let snapshot = Snapshot::from_sim(&self.sim);
+        let mut snapshot = Snapshot::from_sim(&self.sim);
+        // Each snapshot repeats the last few ticks' events, so they survive
+        // lost packets.
+        let oldest = snapshot.tick.saturating_sub(EVENT_HISTORY_TICKS - 1);
+        self.recent_events.retain(|e| e.tick >= oldest);
+        self.recent_events.extend_from_slice(&snapshot.events);
+        snapshot.events.clone_from(&self.recent_events);
         for &player in &self.clients {
             self.transport
                 .send(player, ServerMsg::Snapshot(snapshot.clone()));

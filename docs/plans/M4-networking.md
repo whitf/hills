@@ -148,15 +148,21 @@ phase 4: it may live in the server's messages instead).
 
 ### Phase 1 — encoding
 
-- [ ] Check `renet` 2 / `renet_netcode` 2 and `postcard` 1 build with our
-  Rust version and add them to `[workspace.dependencies]`.
-- [ ] `hills-proto`: `encode` / `decode` for `ClientMsg` and `ServerMsg`.
-  A compact `Snapshot` wire form (positions in centimeters, HP as an
-  integer, facing in 1/256 turns). Round-trip tests, a garbage-input
-  test, and the size test of done-when 2 on a snapshot captured from a
-  real fight.
-- [ ] Snapshots carry the last 4 ticks' events with their ticks.
-  `PROTOCOL_VERSION` 6.
+- [x] `postcard` 1.2 added to `[workspace.dependencies]` (it needs Rust
+  1.88; we're on 1.95). *The `renet` check moved to phase 2, where it's
+  first used.*
+- [x] `hills-proto`: `ClientMsg::encode` / `decode` and the same for
+  `ServerMsg` (`wire.rs`). `Snapshot` has a compact wire form: positions
+  in whole centimeters (clamped to ±327 m), facing in 1/256 turns, health
+  and damage in tenths (a living unit never rounds to 0). In-process
+  messages skip encoding and keep full precision. Tests: a round trip of
+  every variant; random bytes, truncations and flipped bytes never panic;
+  a decoded snapshot is within rounding of the original and re-encodes to
+  the same bytes. *Measured over five 20v20 fights: **largest snapshot
+  839 B, mean 304 B, about 6.1 kB/s per client** at 20 Hz (limit 1100 B).*
+- [x] Snapshots carry the last 4 ticks' events with their ticks
+  (`TimedEvent`, `EVENT_HISTORY_TICKS`); the client's snapshot buffer
+  hands each out once, tested with lost snapshots. `PROTOCOL_VERSION` 6.
 
 ### Phase 2 — `hills-net`
 
