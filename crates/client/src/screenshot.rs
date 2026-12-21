@@ -12,10 +12,13 @@ use glam::Vec2;
 use hills_server::{LocalTransport, OFFLINE_SEATS, Server, ServerConfig};
 
 use crate::camera::Projector;
+use crate::debug_ui;
 use crate::game::Game;
 use crate::gpu::{self, Gpu};
+use crate::menu::{self, MenuState};
 use crate::net::view_of;
 use crate::render::{Renderer, Scene};
+use hills_sim::{Outcome, Team};
 
 pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 720;
@@ -30,6 +33,70 @@ pub struct ScreenshotArgs {
     pub select_all: bool,
     /// Draw the selected units' paths (the debug overlay).
     pub paths: bool,
+    /// Draw one of the UI screens on top (or in place of the scene).
+    pub ui: Option<UiShot>,
+}
+
+/// A UI screen to render, for checking how it looks without a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiShot {
+    Menu,
+    /// The menu after a failed join.
+    MenuNotice,
+    Connecting,
+    /// The host's banner while waiting for an opponent.
+    Waiting,
+    Starting,
+    /// The match-over banner after a forfeit.
+    Over,
+}
+
+impl UiShot {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "menu" => Self::Menu,
+            "menu-notice" => Self::MenuNotice,
+            "connecting" => Self::Connecting,
+            "waiting" => Self::Waiting,
+            "starting" => Self::Starting,
+            "over" => Self::Over,
+            _ => return None,
+        })
+    }
+
+    /// Whether the match is drawn behind it.
+    fn over_scene(self) -> bool {
+        matches!(self, Self::Waiting | Self::Starting | Self::Over)
+    }
+
+    fn draw(self, ctx: &egui::Context) {
+        match self {
+            Self::Menu => {
+                menu::show(ctx, &mut MenuState::default());
+            }
+            Self::MenuNotice => {
+                let mut state = MenuState {
+                    notice: Some("Couldn't join: no answer from the server".into()),
+                    ..MenuState::default()
+                };
+                menu::show(ctx, &mut state);
+            }
+            Self::Connecting => {
+                menu::connecting(ctx, "192.168.1.20");
+            }
+            Self::Waiting => debug_ui::status(
+                ctx,
+                &[
+                    "Waiting for an opponent".into(),
+                    "They can join at 192.168.1.20:47800".into(),
+                ],
+            ),
+            Self::Starting => debug_ui::status(ctx, &["Starting in 3".into()]),
+            Self::Over => {
+                debug_ui::match_over(ctx, Outcome::Won(Team::A), true, Some(Team::A), false);
+            }
+        }
+    }
 }
 
 pub fn run(args: &ScreenshotArgs) -> Result<()> {
@@ -44,7 +111,7 @@ pub fn run(args: &ScreenshotArgs) -> Result<()> {
         transport,
     );
     let mut game = Game::connect(conns, || server.tick())?;
-    sync_view(&mut game);
+    sync_view(&mut game)?;
 
     // Opening orders: both armies attack-move to the middle and fight.
     game.order_battle()?;
@@ -52,7 +119,7 @@ pub fn run(args: &ScreenshotArgs) -> Result<()> {
     for _ in 0..args.ticks {
         server.tick();
     }
-    sync_view(&mut game);
+    sync_view(&mut game)?;
     if args.select_all {
         game.select_all();
     }
@@ -64,7 +131,7 @@ pub fn run(args: &ScreenshotArgs) -> Result<()> {
     game.camera.distance = distance;
 
     let gpu = Gpu::new(gpu::instance(None), None)?;
-    let image = render(&gpu, &game)?;
+    let image = render(&gpu, &game, args.ui)?;
     image::save_buffer(
         &args.path,
         &image,
@@ -81,15 +148,16 @@ pub fn run(args: &ScreenshotArgs) -> Result<()> {
     Ok(())
 }
 
-fn sync_view(game: &mut Game) {
-    game.poll(Instant::now());
+fn sync_view(game: &mut Game) -> Result<()> {
+    game.poll(Instant::now())?;
     if let Some(s) = game.buffer.latest() {
         game.view = view_of(s, 0.0);
     }
+    Ok(())
 }
 
 /// Renders the game's current view and reads it back as tightly packed RGBA.
-fn render(gpu: &Gpu, game: &Game) -> Result<Vec<u8>> {
+fn render(gpu: &Gpu, game: &Game, ui: Option<UiShot>) -> Result<Vec<u8>> {
     let device = &gpu.device;
     let base = wgpu::TextureFormat::Rgba8Unorm;
     let srgb = base.add_srgb_suffix();
@@ -140,7 +208,73 @@ fn render(gpu: &Gpu, game: &Game) -> Result<Vec<u8>> {
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
-    renderer.draw(device, &gpu.queue, &mut encoder, &view, &scene);
+    let draw_scene = ui.is_none_or(UiShot::over_scene);
+    if draw_scene {
+        renderer.draw(device, &gpu.queue, &mut encoder, &view, &scene);
+    }
+    if let Some(ui) = ui {
+        let ctx = egui::Context::default();
+        let input = |time| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(WIDTH as f32, HEIGHT as f32),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        // Twice, seconds apart: windows find their size on the first pass
+        // and have finished fading in by the second. The first pass's
+        // textures (the font atlas) still count.
+        let mut first = ctx.run_ui(input(0.0), |u| ui.draw(u.ctx()));
+        let mut output = ctx.run_ui(input(5.0), |u| ui.draw(u.ctx()));
+        let jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let mut egui_renderer = egui_wgpu::Renderer::new(
+            device,
+            srgb,
+            egui_wgpu::RendererOptions {
+                msaa_samples: 1,
+                ..Default::default()
+            },
+        );
+        // egui panics if texture deltas are dropped unapplied, so drain
+        // them. Nothing is painted after this frame, so frees are moot.
+        for delta in [&mut first.textures_delta, &mut output.textures_delta] {
+            for (id, images) in delta.set.drain() {
+                for image in images {
+                    egui_renderer.update_texture(device, &gpu.queue, id, &image);
+                }
+            }
+            delta.free.clear();
+        }
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [WIDTH, HEIGHT],
+            pixels_per_point: output.pixels_per_point,
+        };
+        egui_renderer.update_buffers(device, &gpu.queue, &mut encoder, &jobs, &screen);
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("egui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if draw_scene {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(crate::app::BACKDROP)
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime();
+        egui_renderer.render(&mut pass, &jobs, &screen);
+    }
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
         wgpu::TexelCopyBufferInfo {

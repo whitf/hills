@@ -1,6 +1,7 @@
 //! The egui debug panel.
 
 use glam::Vec3;
+use hills_net::NetStats;
 use hills_sim::{Outcome, SimConfig, Team};
 
 use crate::app::Opponent;
@@ -75,20 +76,30 @@ pub struct DebugStats {
     pub projectiles: usize,
     /// Speed multiplier for the selection walking over the cursor's ground.
     pub slope_mult: Option<f32>,
+    /// Link quality, in a match joined over the network.
+    pub net: Option<NetStats>,
 }
 
 /// Settings the panel can change.
 pub struct DebugToggles<'a> {
     pub contours: &'a mut bool,
     pub shadows: &'a mut bool,
+    pub wireframe: &'a mut bool,
+    pub wireframe_supported: bool,
+    /// Set when "Leave match" is clicked.
+    pub leave: &'a mut bool,
+    /// The controls only offline play has: a network match takes no debug
+    /// messages.
+    pub offline: Option<OfflineToggles<'a>>,
+}
+
+pub struct OfflineToggles<'a> {
     /// Draw selected units' paths.
     pub paths: &'a mut bool,
     /// Who plays red after the next restart.
     pub opponent: &'a mut Opponent,
     /// Set when "Restart match" is clicked.
     pub restart: &'a mut bool,
-    pub wireframe: &'a mut bool,
-    pub wireframe_supported: bool,
     pub seat: &'a mut usize,
     pub seats: usize,
     pub tuning: &'a mut bool,
@@ -125,6 +136,19 @@ pub fn show(ctx: &egui::Context, stats: &DebugStats, toggles: DebugToggles) {
                 "underruns: {}   clock snaps: {}",
                 stats.underruns, stats.clock_snaps
             ));
+            if let Some(net) = &stats.net {
+                ui.separator();
+                ui.label(format!(
+                    "ping: {:.0} ms   packet loss: {:.1}%",
+                    net.ping.as_secs_f64() * 1000.0,
+                    net.loss * 100.0
+                ));
+                ui.label(format!(
+                    "network: {:.1} kB/s in, {:.1} kB/s out",
+                    net.bytes_in_per_sec / 1000.0,
+                    net.bytes_out_per_sec / 1000.0
+                ));
+            }
             ui.separator();
             match stats.cursor {
                 Some((p, slope)) => ui.label(format!(
@@ -139,34 +163,39 @@ pub fn show(ctx: &egui::Context, stats: &DebugStats, toggles: DebugToggles) {
             ui.separator();
             ui.checkbox(toggles.contours, "contour lines");
             ui.checkbox(toggles.shadows, "shadows");
-            ui.checkbox(toggles.paths, "paths of selected units");
             ui.add_enabled(
                 toggles.wireframe_supported,
                 egui::Checkbox::new(toggles.wireframe, "wireframe terrain"),
             );
-            ui.horizontal(|ui| {
-                ui.label("control seat:");
-                for s in 0..toggles.seats {
-                    let name = if s == 0 { "0 (blue)" } else { "1 (red)" };
-                    ui.radio_value(toggles.seat, s, name);
+            if let Some(off) = toggles.offline {
+                ui.checkbox(off.paths, "paths of selected units");
+                ui.horizontal(|ui| {
+                    ui.label("control seat:");
+                    for s in 0..off.seats {
+                        let name = if s == 0 { "0 (blue)" } else { "1 (red)" };
+                        ui.radio_value(off.seat, s, name);
+                    }
+                    if off.seats < 2 {
+                        ui.label("(red: AI)");
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("opponent:");
+                    ui.radio_value(off.opponent, Opponent::Ai, "AI");
+                    ui.radio_value(off.opponent, Opponent::None, "none");
+                });
+                if ui
+                    .button("Restart match")
+                    .on_hover_text("Starts over. A changed opponent takes effect here.")
+                    .clicked()
+                {
+                    *off.restart = true;
                 }
-                if toggles.seats < 2 {
-                    ui.label("(red: AI)");
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("opponent:");
-                ui.radio_value(toggles.opponent, Opponent::Ai, "AI");
-                ui.radio_value(toggles.opponent, Opponent::None, "none");
-            });
-            if ui
-                .button("Restart match")
-                .on_hover_text("Starts over. A changed opponent takes effect here.")
-                .clicked()
-            {
-                *toggles.restart = true;
+                ui.checkbox(off.tuning, "tuning window (F2)");
             }
-            ui.checkbox(toggles.tuning, "tuning window (F2)");
+            if ui.button("Leave match").clicked() {
+                *toggles.leave = true;
+            }
         });
 }
 
@@ -279,32 +308,77 @@ impl TuningPanel {
     }
 }
 
-/// The match-over banner. Returns `true` when "Restart" is clicked.
-pub fn match_over(ctx: &egui::Context, outcome: Outcome, me: Option<Team>) -> bool {
+/// What the player chose on the match-over banner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverChoice {
+    None,
+    Restart,
+    Leave,
+}
+
+fn team_name(team: Team) -> &'static str {
+    match team {
+        Team::A => "Blue",
+        Team::B => "Red",
+    }
+}
+
+/// The match-over banner. `forfeit`: the loser left the match. Offering
+/// "Restart" only makes sense offline.
+pub fn match_over(
+    ctx: &egui::Context,
+    outcome: Outcome,
+    forfeit: bool,
+    me: Option<Team>,
+    can_restart: bool,
+) -> OverChoice {
     let text = match outcome {
-        Outcome::Ongoing => return false,
+        Outcome::Ongoing => return OverChoice::None,
         Outcome::Draw => "Draw".to_string(),
         Outcome::Won(team) => {
-            let name = match team {
-                Team::A => "Blue",
-                Team::B => "Red",
-            };
             let you = if me == Some(team) {
                 "you win"
             } else {
                 "you lose"
             };
-            format!("{name} wins ({you})")
+            format!("{} wins ({you})", team_name(team))
         }
     };
-    let mut restart = false;
+    let mut choice = OverChoice::None;
     egui::Window::new("Match over")
         .anchor(egui::Align2::CENTER_TOP, [0.0, 40.0])
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
             ui.heading(text);
-            restart = ui.button("Restart").clicked();
+            if let (true, Outcome::Won(team)) = (forfeit, outcome) {
+                ui.label(format!("{} left the match.", team_name(team.opponent())));
+            }
+            ui.horizontal(|ui| {
+                if can_restart && ui.button("Restart").clicked() {
+                    choice = OverChoice::Restart;
+                }
+                if ui.button("Back to menu").clicked() {
+                    choice = OverChoice::Leave;
+                }
+            });
         });
-    restart
+    choice
+}
+
+/// A plain line of status at the top of the screen (waiting, countdown).
+pub fn status(ctx: &egui::Context, lines: &[String]) {
+    egui::Window::new("status")
+        .title_bar(false)
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 40.0])
+        .resizable(false)
+        .show(ctx, |ui| {
+            for (i, line) in lines.iter().enumerate() {
+                if i == 0 {
+                    ui.heading(line);
+                } else {
+                    ui.label(line);
+                }
+            }
+        });
 }

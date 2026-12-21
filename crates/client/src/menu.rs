@@ -1,0 +1,100 @@
+//! The start menu and the "connecting" screen.
+
+use hills_net::DEFAULT_PORT;
+
+/// What the menu remembers between frames.
+pub struct MenuState {
+    /// The address box for joining.
+    pub join_addr: String,
+    /// The port box for hosting.
+    pub host_port: String,
+    /// Why the last match or attempt ended, shown until the next one.
+    pub notice: Option<String>,
+}
+
+impl Default for MenuState {
+    fn default() -> Self {
+        Self {
+            join_addr: "127.0.0.1".into(),
+            host_port: DEFAULT_PORT.to_string(),
+            notice: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuChoice {
+    PlayAi,
+    Host(u16),
+    Join(String),
+    Quit,
+}
+
+/// Draws the menu. Returns what the player picked, if anything.
+pub fn show(ctx: &egui::Context, state: &mut MenuState) -> Option<MenuChoice> {
+    let mut choice = None;
+    egui::Window::new("Hills")
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            if let Some(notice) = &state.notice {
+                ui.colored_label(egui::Color32::from_rgb(255, 190, 110), notice);
+                ui.separator();
+            }
+            if ui.button("Play against the AI").clicked() {
+                choice = Some(MenuChoice::PlayAi);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let host = ui.button("Host a match");
+                ui.label("on UDP port");
+                ui.add(egui::TextEdit::singleline(&mut state.host_port).desired_width(60.0));
+                if host.clicked() {
+                    match state.host_port.trim().parse::<u16>() {
+                        Ok(port) if port > 0 => choice = Some(MenuChoice::Host(port)),
+                        _ => state.notice = Some("The port is a number from 1 to 65535.".into()),
+                    }
+                }
+            });
+            ui.label("You play blue. The other player joins with your address.");
+            ui.separator();
+            ui.horizontal(|ui| {
+                let join = ui.button("Join a match");
+                ui.label("at");
+                let edit =
+                    ui.add(egui::TextEdit::singleline(&mut state.join_addr).desired_width(200.0));
+                let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if join.clicked() || entered {
+                    choice = Some(MenuChoice::Join(state.join_addr.clone()));
+                }
+            });
+            ui.label(format!(
+                "The host's address, like 192.168.1.20 (port {DEFAULT_PORT} unless given)."
+            ));
+            ui.separator();
+            if ui.button("Quit").clicked() {
+                choice = Some(MenuChoice::Quit);
+            }
+        });
+    choice
+}
+
+/// The screen shown while a join is in progress. Returns `true` when
+/// "Cancel" is clicked.
+pub fn connecting(ctx: &egui::Context, addr: &str) -> bool {
+    let mut cancel = false;
+    egui::Window::new("Joining")
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("Connecting to {addr}…"));
+            });
+            cancel = ui.button("Cancel").clicked();
+        });
+    cancel
+}

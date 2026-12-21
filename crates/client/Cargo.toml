@@ -15,6 +15,7 @@ path = "src/main.rs"
 hills-sim.workspace = true
 hills-proto.workspace = true
 hills-server.workspace = true
+hills-net.workspace = true
 glam.workspace = true
 log.workspace = true
 env_logger.workspace = true

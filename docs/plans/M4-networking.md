@@ -1,7 +1,7 @@
 # M4 — Networking
 
 **Branch:** `m4-networking` (planning) · **Status:** decisions signed off
-2026-12-20; M4a done, M4b to do
+2026-12-20; M4a done and merged; M4b built on `m4b-net-client`, not yet merged (see the note at the end)
 
 M4 ships in two parts. The first is headless, like M1a, M2a and M3a/b:
 
@@ -264,30 +264,63 @@ their tests pass, and offline play takes the same path as before.*
 
 ### Phase 6 — one connection type
 
-- [ ] `Connection` in the client: local channel or `NetClient` behind one
+- [x] `Connection` in the client: local channel or `NetClient` behind one
   interface. `Game` uses it everywhere `LocalConnection` is used now.
-- [ ] `--host [port]` and `--join <addr>`.
-- [ ] The game follows the server's match state: waiting, countdown,
+- [x] `--host [port]` and `--join <addr>`.
+- [x] The game follows the server's match state: waiting, countdown,
   playing, over, disconnected.
 
 ### Phase 7 — the joining player
 
-- [ ] Camera starts on the player's own army; the win/lose banner, hover
+- [x] Camera starts on the player's own army; the win/lose banner, hover
   readout and selection use the player's team throughout (audit for
   places that assume blue).
-- [ ] Restart and tuning controls hide in network matches (decision 10).
+- [x] Restart and tuning controls hide in network matches (decision 10).
 
 ### Phase 8 — menu and readout
 
-- [ ] Start menu: play the AI, host (port), join (address), quit.
+- [x] Start menu: play the AI, host (port), join (address), quit.
   Returning to the menu from a finished or dropped match.
-- [ ] Network readout in the debug panel (done-when 5).
+- [x] Network readout in the debug panel (done-when 5).
 
 ### Phase 9 — bad networks and finish
 
-- [ ] Adaptive interpolation delay (decision 12), tested against recorded
+- [x] Adaptive interpolation delay (decision 12), tested against recorded
   arrival times from the simulated bad link.
-- [ ] A `--bad-link delay,jitter,loss` debug flag on `--join` to try it
+- [x] A `--bad-link delay,jitter,loss` debug flag on `--join` to try it
   by eye in a two-window run.
-- [ ] README: hosting, joining, the firewall line. Screenshots of the
+- [x] README: hosting, joining, the firewall line. Screenshots of the
   menu. CI green.
+
+### M4b progress (finished 2026-12-20, branch `m4b-net-client`)
+
+Built and tested:
+
+- Phase 6: `Connection` (local or UDP) in `conn.rs`; `Game` follows
+  `MatchState` and reports a lost connection with its reason; `--host
+  [port]`, `--join <addr>`, `--offline`. `spawn_host` in `hills-server`.
+- Phase 7: the camera starts over the player's own army; selection, the
+  hover readout and the banner go by the player's team (a test joins two
+  games over UDP and checks both sides). Tuning, restart, paths and seat
+  switching are hidden in network matches.
+- Phase 8: start menu (play the AI, host, join, quit), a connecting
+  screen, waiting / countdown / match-over banners with "Back to menu",
+  and ping, loss and kB/s in the debug panel.
+- Phase 9: adaptive interpolation delay (`ClockParams::networked`): in a
+  simulated bad minute (100 ms ± 30 ms, 5% loss) 18 underruns with the
+  fixed delay, 0 adaptive, settling at 172 ms and back to 100 ms on a
+  clean link. `--bad-link delay_ms,jitter_ms,loss_pct` on `--join`.
+- `hills --screenshot out.png --ui menu|menu-notice|connecting|waiting|
+  starting|over` renders the UI screens without a window.
+- Tried for real on one machine: `hills --host` and `hills --join
+  127.0.0.1 --bad-link 100,30,5` in two windows: waiting, countdown,
+  play at about 58 FPS each, forfeit by timeout when the joiner was
+  killed.
+
+README (hosting, joining, the `firewall-cmd` line), ARCHITECTURE (client
+section) and menu screenshots are done. Along the way `--screenshot
+--ui` turned out to panic (egui 0.38 refuses to drop unapplied texture
+updates); fixed in `screenshot.rs`.
+
+Not yet tried by a person: the menu with a mouse, leaving a match from
+the banner, two real computers.
