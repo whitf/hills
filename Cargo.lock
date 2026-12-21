@@ -1187,6 +1187,7 @@ dependencies = [
  "anyhow",
  "env_logger",
  "hills-ai",
+ "hills-net",
  "hills-proto",
  "hills-sim",
  "log",

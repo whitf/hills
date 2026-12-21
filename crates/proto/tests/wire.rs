@@ -4,8 +4,8 @@
 
 use glam::{Vec2, Vec3};
 use hills_proto::{
-    ClientMsg, Command, EVENT_HISTORY_TICKS, PROTOCOL_VERSION, ProjectileSnapshot, ServerMsg,
-    Snapshot, TimedEvent, UnitPath, UnitSnapshot,
+    ClientMsg, Command, EVENT_HISTORY_TICKS, MatchState, PROTOCOL_VERSION, ProjectileSnapshot,
+    ServerMsg, Snapshot, TimedEvent, UnitPath, UnitSnapshot,
 };
 use hills_sim::{Event, OrderKind, Outcome, PlayerId, ProjectileId, Sim, SimConfig, Team, UnitId};
 
@@ -120,6 +120,16 @@ fn server_msgs() -> Vec<ServerMsg> {
         },
         ServerMsg::Snapshot(Snapshot::empty(0)),
         ServerMsg::Snapshot(exact_snapshot()),
+        ServerMsg::Refused {
+            reason: "the match is full".into(),
+        },
+        ServerMsg::Match(MatchState::Waiting),
+        ServerMsg::Match(MatchState::Starting { ticks: 60 }),
+        ServerMsg::Match(MatchState::Playing),
+        ServerMsg::Match(MatchState::Over {
+            outcome: Outcome::Won(Team::A),
+            forfeit: true,
+        }),
         ServerMsg::DebugPaths {
             tick: 77,
             paths: vec![UnitPath {

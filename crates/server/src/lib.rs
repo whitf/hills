@@ -9,6 +9,7 @@
 //! Responsibilities: fixed-rate tick loop, applying validated client
 //! commands to `hills-sim`, and sending snapshots to each client.
 
+pub mod net_transport;
 pub mod server;
 pub mod transport;
 
@@ -19,7 +20,9 @@ use std::thread::JoinHandle;
 use hills_sim::PlayerId;
 
 pub use hills_ai::AiConfig;
-pub use server::{RunStats, Seat, Server, ServerConfig};
+pub use hills_net::{DEFAULT_PORT, NetConfig, NetServer};
+pub use net_transport::{HostTransport, NetTransport};
+pub use server::{MatchRules, RunStats, Seat, Server, ServerConfig};
 pub use transport::{Disconnected, LocalConnection, LocalTransport, Transport};
 
 /// The seats of an offline match: both players are local.

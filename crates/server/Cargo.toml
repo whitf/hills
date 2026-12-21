@@ -20,7 +20,10 @@ env_logger.workspace = true
 anyhow.workspace = true
 hills-sim.workspace = true
 hills-proto.workspace = true
+hills-net.workspace = true
 hills-ai.workspace = true
+
+[dev-dependencies]
 
 [lints]
 workspace = true

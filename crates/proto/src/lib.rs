@@ -30,7 +30,9 @@ pub const EVENT_HISTORY_TICKS: u32 = 4;
 /// Client → server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMsg {
-    /// First message on a connection.
+    /// First message on a connection. Its layout must never change: the
+    /// server has to be able to read any version's hello to refuse it
+    /// with a reason.
     Hello {
         protocol_version: u32,
         name: String,
@@ -63,11 +65,37 @@ pub enum ServerMsg {
         config: Box<SimConfig>,
     },
     Snapshot(Snapshot),
+    /// The server won't let this client play (wrong version, match full).
+    /// The connection closes right after. `reason` is a sentence for the
+    /// player.
+    Refused {
+        reason: String,
+    },
+    /// Where the match stands. Sent after the welcome and on every change.
+    Match(MatchState),
     /// The paths this player's units are following, sent after each
     /// snapshot to players that asked with [`ClientMsg::DebugShowPaths`].
     DebugPaths {
         tick: u32,
         paths: Vec<UnitPath>,
+    },
+}
+
+/// The stages of a match, as the server runs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MatchState {
+    /// A seat is still empty. Nothing moves.
+    Waiting,
+    /// Everyone is here; the match starts in this many ticks.
+    Starting {
+        ticks: u32,
+    },
+    Playing,
+    /// Decided. With `forfeit`, the loser left the match and `outcome` is
+    /// the server's ruling; otherwise it is the sim's outcome.
+    Over {
+        outcome: Outcome,
+        forfeit: bool,
     },
 }
 

@@ -124,6 +124,14 @@ the air won't kill; badly hurt units step back behind the group while the
 rest can cover them. Its thresholds are in `AiConfig`; results are in the
 M3 plan.
 
+## Network matches
+
+- The first player to connect is blue, the second red. The match starts
+  3 seconds after both are in.
+- A player who leaves, or whose connection is silent for 10 seconds,
+  forfeits and the other player wins. There is no rejoining. *To be
+  rebalanced (grace period, rejoining, what a drop costs).*
+
 ## Controls (RTS standard)
 
 - Left-click / drag-box to select; shift to add; double-click to select all
