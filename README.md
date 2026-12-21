@@ -67,9 +67,10 @@ more health left wins. Afterwards "Play again" asks for a rematch: when
 both ask, they play the next map with sides swapped.
 
 A player who quits forfeits. A player whose connection drops has 30 s to
-come back before forfeiting: start the game and join the same address
-again (if the server hasn't noticed the drop yet it says the match is
-full, and the game keeps trying for 15 s).
+come back before forfeiting, counted from when the server last heard
+from them: start the game on the same computer and join the same address
+again. The server knows the game by a key kept in `player_key.txt`
+beside the settings.
 
 - The host's game shows the address to give the other player. Both
   computers must reach each other: the same LAN, a VPN, or a forwarded

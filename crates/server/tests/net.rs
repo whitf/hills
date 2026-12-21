@@ -4,7 +4,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use hills_net::{BadLink, ConnState, LinkParams, NetClient};
+use hills_net::{BadLink, ConnState, LinkParams, NetClient, PlayerKey};
 use hills_proto::{
     ClientMsg, EndReason, MatchState, PROTOCOL_VERSION, Roster, SeatStatus, ServerMsg, Snapshot,
 };
@@ -56,10 +56,18 @@ fn addr(server: &Server<NetTransport>) -> SocketAddr {
     server.transport().local_addr()
 }
 
+/// A key no other bot of this test run has.
+fn new_key() -> PlayerKey {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    PlayerKey::new(NEXT.fetch_add(1, Ordering::Relaxed)).unwrap()
+}
+
 /// A headless player. It sees the match only through the messages it
 /// receives, and plays by sending its army at the enemy's.
 struct Bot {
     client: NetClient,
+    key: PlayerKey,
     team: Option<Team>,
     map_seed: Option<u64>,
     /// Welcomes received: one per match set up while connected.
@@ -86,23 +94,28 @@ impl Bot {
     }
 
     fn join_as(server: SocketAddr, protocol_version: u32) -> Self {
-        let client = NetClient::connect(server, net_config()).unwrap();
-        Self::with(client, protocol_version)
+        Self::connect(server, new_key(), protocol_version)
     }
 
-    /// Joins from another address than the usual 127.0.0.1.
-    fn join_from(ip: Ipv4Addr, server: SocketAddr) -> Self {
-        let client = NetClient::connect_from((ip, 0).into(), server, net_config()).unwrap();
-        Self::with(client, PROTOCOL_VERSION)
+    /// Joins as the player with `key`: the same game as another bot with
+    /// that key, started again.
+    fn join_with(key: PlayerKey, server: SocketAddr) -> Self {
+        Self::connect(server, key, PROTOCOL_VERSION)
     }
 
-    fn with(mut client: NetClient, protocol_version: u32) -> Self {
+    fn connect(server: SocketAddr, key: PlayerKey, protocol_version: u32) -> Self {
+        let client = NetClient::connect(server, key, net_config()).unwrap();
+        Self::with(client, key, protocol_version)
+    }
+
+    fn with(mut client: NetClient, key: PlayerKey, protocol_version: u32) -> Self {
         client.send(&ClientMsg::Hello {
             protocol_version,
             name: "bot".into(),
         });
         Self {
             client,
+            key,
             team: None,
             map_seed: None,
             welcomes: 0,
@@ -1055,8 +1068,8 @@ fn a_dropped_player_can_come_back() {
     assert_eq!(a.over(), None);
     assert_eq!(a.roster.as_ref().unwrap().seat(Team::B).name, "bot");
 
-    // Someone from another address doesn't get the seat.
-    let mut stranger = Bot::join_from(Ipv4Addr::new(127, 0, 0, 2), addr(&server));
+    // Someone else doesn't get the seat, whatever address they come from.
+    let mut stranger = Bot::join(addr(&server));
     until(
         &mut server,
         &mut [&mut a, &mut stranger],
@@ -1066,9 +1079,10 @@ fn a_dropped_player_can_come_back() {
     assert!(stranger.refused.as_deref().unwrap().contains("kept"));
     assert!(matches!(a.status(Team::B), Some(SeatStatus::Away { .. })));
 
-    // The same address does, and walks into the running match.
+    // The same game, started again, does, and walks into the running
+    // match.
     let before = server.sim().tick();
-    let mut back = Bot::join(addr(&server));
+    let mut back = Bot::join_with(b.key, addr(&server));
     back.plays = false;
     until(
         &mut server,
@@ -1103,7 +1117,7 @@ fn a_dropped_player_who_stays_away_forfeits() {
         bots[0].status(Team::B) == Some(SeatStatus::Empty)
     });
     // The seat is free again: a stranger is let in (to a finished match).
-    let mut stranger = Bot::join_from(Ipv4Addr::new(127, 0, 0, 2), addr(&server));
+    let mut stranger = Bot::join(addr(&server));
     until(
         &mut server,
         &mut [&mut a, &mut stranger],
@@ -1123,4 +1137,81 @@ fn quitting_forfeits_at_once_whatever_the_grace_period() {
     });
     assert_eq!(a.over(), Some((Outcome::Won(Team::A), EndReason::Forfeit)));
     assert!(!a.saw_away);
+}
+
+#[test]
+fn a_restarted_game_takes_its_seat_back_without_waiting_for_the_timeout() {
+    // A long timeout, so the frozen connection is still held when its
+    // player comes back.
+    let net = NetConfig {
+        replace_after: Duration::from_millis(500),
+        ..NetConfig::default()
+    };
+    let mut sim = SimConfig::default();
+    sim.limits.time_limit = 0.0;
+    let config = ServerConfig {
+        seed: 1,
+        sim,
+        rules: MatchRules {
+            grace_ticks: u32::MAX / 2,
+            ..rules()
+        },
+        ..ServerConfig::default()
+    };
+    let net = NetServer::bind((Ipv4Addr::LOCALHOST, 0).into(), net).unwrap();
+    let mut server = Server::new(config, NetTransport::new(net, &BOTH));
+    let (mut a, mut b) = (Bot::join(addr(&server)), Bot::join(addr(&server)));
+    a.plays = false;
+    b.plays = false;
+    until(
+        &mut server,
+        &mut [&mut a, &mut b],
+        "the start",
+        |s, bots| s.sim().tick() > 20 && bots.iter().all(|b| b.snapshots > 10),
+    );
+
+    // A second game with a live player's key doesn't push them out.
+    let mut twin = Bot::join_with(b.key, addr(&server));
+    until(
+        &mut server,
+        &mut [&mut a, &mut b, &mut twin],
+        "the refusal",
+        |_, bots| bots[2].refused.is_some(),
+    );
+    let seen = b.snapshots;
+    until(
+        &mut server,
+        &mut [&mut a, &mut b],
+        "more play",
+        |_, bots| bots[1].snapshots > seen + 10,
+    );
+
+    // `b` freezes. The server hasn't noticed when the game is started
+    // again, and lets it straight back in.
+    let frozen = Instant::now();
+    until(&mut server, &mut [&mut a], "a while", |_, _| {
+        frozen.elapsed() > Duration::from_millis(700)
+    });
+    assert_eq!(a.status(Team::B), Some(SeatStatus::Here));
+    let mut back = Bot::join_with(b.key, addr(&server));
+    back.plays = false;
+    until(
+        &mut server,
+        &mut [&mut a, &mut back],
+        "the return",
+        |_, bots| bots[1].snapshots > 5,
+    );
+    assert_eq!(back.team, Some(Team::B));
+    assert_eq!(back.refused, None);
+    assert_eq!(back.states, [MatchState::Playing]);
+    assert_eq!(server.match_state(), MatchState::Playing);
+    // Nobody was ever shown as away, and the old connection ending
+    // changes nothing.
+    until(&mut server, &mut [&mut a, &mut back], "a while", |_, _| {
+        frozen.elapsed() > Duration::from_millis(1500)
+    });
+    assert!(!a.saw_away);
+    assert_eq!(server.roster().seat(Team::B).status, SeatStatus::Here);
+    assert_eq!(server.match_state(), MatchState::Playing);
+    drop(b);
 }

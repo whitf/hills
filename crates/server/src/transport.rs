@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::Duration;
 
 use hills_proto::{ClientMsg, ServerMsg};
 use hills_sim::PlayerId;
@@ -19,8 +20,8 @@ pub trait Transport: Send {
         Vec::new()
     }
     /// Keeps a seat whose client dropped out for that client: while
-    /// reserved, only a connection from the address that last held it gets
-    /// it. Seats are not reserved to begin with.
+    /// reserved, only a connection with the key of the one that last held
+    /// it gets it. Seats are not reserved to begin with.
     fn reserve(&mut self, _seat: PlayerId, _reserved: bool) {}
     /// Ends a seat's connection, giving what was already sent to it a
     /// moment to arrive. The seat is free for someone else at once, and is
@@ -36,7 +37,11 @@ pub enum Departure {
     /// It said goodbye: the player quit.
     Left,
     /// Its connection went silent or failed. The player may be back.
-    Dropped,
+    Dropped {
+        /// How long it had been silent when we gave up on it. This counts
+        /// against the time the player has to come back.
+        silent_for: Duration,
+    },
 }
 
 /// In-process transport over `std::sync::mpsc`: messages pass as values,

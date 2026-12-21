@@ -36,8 +36,9 @@ pub struct MatchRules {
     /// just stand there.
     pub forfeit_on_leave: bool,
     /// With `forfeit_on_leave`: a player whose connection drops (they
-    /// didn't quit) has this many ticks to come back before forfeiting.
-    /// Play goes on meanwhile. 0: a drop forfeits at once.
+    /// didn't quit) has this many ticks to come back before forfeiting,
+    /// counted from the last we heard of them. Play goes on meanwhile.
+    /// 0: a drop forfeits at once.
     pub grace_ticks: u32,
     /// A rematch swaps the players' sides (when both are people).
     pub swap_sides: bool,
@@ -45,7 +46,9 @@ pub struct MatchRules {
     /// the next seed). For the dedicated server.
     pub recycle: bool,
     /// With `recycle`: how long players may stay after a match ends before
-    /// they are disconnected to make room, in ticks.
+    /// they are disconnected to make room, in ticks. A player's first
+    /// request for a rematch starts the wait again, so the other has this
+    /// long to answer.
     pub linger_ticks: u32,
 }
 
@@ -160,6 +163,9 @@ struct SeatState {
     name: String,
     ready: bool,
     rematch: bool,
+    /// It has asked for a rematch since the match ended (and may have
+    /// taken that back).
+    asked_rematch: bool,
     /// Its player dropped out mid-match and forfeits in this many ticks.
     away_ticks: Option<u32>,
 }
@@ -171,7 +177,7 @@ fn index(player: PlayerId) -> Option<usize> {
 impl<T: Transport> Server<T> {
     pub fn new(config: ServerConfig, transport: T) -> Self {
         let sim = Sim::new(config.seed, config.sim.clone());
-        let ais = make_ais(&config);
+        let ais = make_ais(&config, sim.seed());
         let state = if config.rules.wait_for_players {
             MatchState::Waiting
         } else {
@@ -373,8 +379,16 @@ impl<T: Transport> Server<T> {
         match self.state {
             MatchState::Lobby | MatchState::Starting { .. } => self.set_state(MatchState::Waiting),
             MatchState::Playing if self.config.rules.forfeit_on_leave => {
-                let grace = self.config.rules.grace_ticks;
-                if how == Departure::Dropped && grace > 0 {
+                // The time they were already silent is part of the grace
+                // period: it runs from when they were last heard from.
+                let grace = match how {
+                    Departure::Left => 0,
+                    Departure::Dropped { silent_for } => {
+                        let silent = (silent_for.as_secs_f64() * f64::from(TICK_HZ)) as u32;
+                        self.config.rules.grace_ticks.saturating_sub(silent)
+                    }
+                };
+                if grace > 0 {
                     log::info!(
                         "{player:?} dropped out and has {} s to come back",
                         grace / TICK_HZ
@@ -432,7 +446,7 @@ impl<T: Transport> Server<T> {
         let seed = self.config.seed.wrapping_add(self.matches_played);
         log::info!("new match on seed {seed}");
         self.sim = Sim::new(seed, self.config.sim.clone());
-        self.ais = make_ais(&self.config);
+        self.ais = make_ais(&self.config, seed);
         self.path_watchers.clear();
         self.recent_events.clear();
         self.over_ticks = 0;
@@ -440,6 +454,7 @@ impl<T: Transport> Server<T> {
         for seat in &mut self.seats {
             seat.ready = false;
             seat.rematch = false;
+            seat.asked_rematch = false;
         }
     }
 
@@ -645,6 +660,12 @@ impl<T: Transport> Server<T> {
                 }
                 let Some(i) = index(player) else { return };
                 self.seats[i].rematch = rematch;
+                // The other player gets the full linger time to answer.
+                // Once per player and match, so nobody can hold a
+                // dedicated server by asking over and over.
+                if rematch && !std::mem::replace(&mut self.seats[i].asked_rematch, true) {
+                    self.over_ticks = 0;
+                }
                 self.send_roster();
             }
             ClientMsg::Command(command) => self.sim.apply(player, &command),
@@ -662,7 +683,7 @@ impl<T: Transport> Server<T> {
             ClientMsg::DebugRestart => {
                 log::info!("{player:?} restarted the match");
                 self.sim.restart();
-                self.ais = make_ais(&self.config);
+                self.ais = make_ais(&self.config, self.sim.seed());
                 if matches!(self.state, MatchState::Over { .. }) {
                     self.set_state(MatchState::Playing);
                 }
@@ -723,14 +744,35 @@ impl<T: Transport> Server<T> {
     }
 }
 
-/// Fresh AIs for the config's AI seats, seeded from the match seed (the same
-/// seed for both, so mirrored AI battles are fair).
-fn make_ais(config: &ServerConfig) -> Vec<Ai> {
+/// Fresh AIs for the config's AI seats, seeded from the match's seed (the
+/// same seed for both, so mirrored AI battles are fair).
+fn make_ais(config: &ServerConfig, seed: u64) -> Vec<Ai> {
     [Team::A, Team::B]
         .into_iter()
         .filter_map(|team| match config.seat(team) {
-            Seat::Ai(ai) => Some(Ai::new(team, config.seed, ai.clone())),
+            Seat::Ai(ai) => Some(Ai::new(team, seed, ai.clone())),
             Seat::Human => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::LocalTransport;
+
+    #[test]
+    fn each_match_seeds_its_ai_anew() {
+        let config = ServerConfig {
+            seed: 5,
+            seats: [Seat::Human, Seat::Ai(AiConfig::default())],
+            ..ServerConfig::default()
+        };
+        let (transport, _conns) = LocalTransport::new(&[PlayerId(0)]);
+        let mut server = Server::new(config, transport);
+        assert_eq!((server.sim.seed(), server.ais[0].seed()), (5, 5));
+        // A rematch or another map is the next seed, for the AI too.
+        server.set_up_match();
+        assert_eq!((server.sim.seed(), server.ais[0].seed()), (6, 6));
+    }
 }

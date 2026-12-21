@@ -141,8 +141,19 @@ changes.
 once. A network match waits for both players to be ready and counts down
 3 s. A player who quits forfeits; one whose connection drops (10 s of
 silence, `NetConfig::timeout`, or a failed connection) has a grace period
-of 30 s to come back, during which play goes on and the transport keeps
-the seat for their address.
+of 30 s to come back, counted from the last packet heard from them (so
+20 s remain after a timeout). Play goes on meanwhile and the transport
+keeps the seat for them.
+
+The transport knows a player by their `PlayerKey`: a random number each
+game installation makes up once (`player_key.txt` beside the settings)
+and sends in the connection handshake's user data. A kept seat goes only
+to a connection with its last holder's key. A connection whose key
+matches a seat's current holder takes that seat over at once if the
+holder has been silent for 2 s (`NetConfig::replace_after`): the player
+restarted the game before the old connection timed out, and the server
+above the transport never sees them leave. The key is not a secret from
+anyone who can read the traffic; see the note on encryption above.
 
 `ServerMsg::Welcome` means "a match has been set up": it is the reply to
 hello, and it is sent again for a re-rolled map and for a rematch. A

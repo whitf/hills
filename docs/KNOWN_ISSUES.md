@@ -1,8 +1,8 @@
 # Known issues
 
-As of 2026-12-21, after M5 (master at `f129b9a`). Each item says what
-happens, why, and what a fix would take where that's known. Nothing here
-fails a test; CI is green.
+As of 2026-12-21, after M5 and the fixes on `post-m5-fixes`. Each item
+says what happens, why, and what a fix would take where that's known.
+Nothing here fails a test.
 
 ## Not yet tried by a person
 
@@ -31,19 +31,21 @@ more than that.
 
 ## Network matches
 
-- **A frozen player forfeits after about 40 s, not 30.** The 30 s grace
-  period starts when the server notices the drop, and it notices after
-  10 s of silence (`NetConfig::timeout`). Fix: shorten the timeout, or
-  count the grace period from the last packet.
-- **Rejoining within those first 10 s is refused as "the match is
-  full"**, because the old connection still holds the seat. The game
-  retries for 15 s, so it gets in, but the player sees "The match is
-  full. Trying again" meanwhile. Fix: let a new connection from the same
-  address replace a silent one.
-- **A seat is kept by IP address only.** During a grace period anyone
-  from the same address gets the seat: two players behind one router, or
-  two windows on one machine, could take each other's. A real fix needs
-  some identity (a token from the first welcome would do).
+- **A game restarted within 2 s of dying is told "the match is full"**
+  for a moment, because its old connection doesn't yet count as silent
+  (`NetConfig::replace_after`). The game retries and gets in.
+- **A seat can only be taken back by the same installation of the
+  game.** The server knows a player by the key in `player_key.txt`
+  beside the settings. A player who drops and comes back on another
+  computer, or after deleting that file, is a stranger and is refused
+  until the grace period is over. Before, anyone from the same IP
+  address got the seat.
+- **Two windows on one machine share one key.** Both can join a match
+  (the second gets the other seat), but if one freezes for 2 s while
+  the other is connecting, the newcomer takes its seat. Only a concern
+  when testing on one machine.
+- **The key crosses the network in the clear**, like everything else.
+  Someone who can read the traffic could take a dropped player's seat.
 - **A killed game counts as a drop, not as quitting**, so the other
   player waits out the grace period. Only closing the game normally
   forfeits at once.
@@ -59,9 +61,10 @@ more than that.
   orders at tick 0. This was already so in M4. Decide whether it's a
   feature (queue an opening move during the countdown) or should be
   refused until `Playing`.
-- **The dedicated server sends a lingering player away 30 s after a
-  match ends**, even one who has asked for a rematch and is waiting for
-  an answer.
+- **The dedicated server sends lingering players away 30 s after a
+  match ends, or 30 s after the first request for a rematch.** A player
+  who is alone (the other one left) and asks for a rematch is still sent
+  away then, with "the match is over; join again for a new one".
 - **The host has no latency** and the joiner has the network's. By
   design for now (M4 decision 9).
 - **No encryption or authentication.** Anyone who can reach the port can
@@ -78,9 +81,6 @@ more than that.
 - **The time limit isn't in the tuning window.** It can only be changed
   in code (`MatchLimits::time_limit`). The sandbox (`--opponent none`)
   turns it off.
-- **The AI is seeded from the server's first seed, not each match's.**
-  After a rematch or a re-roll the map changes but the AI's random
-  choices repeat (`make_ais` in `server.rs`).
 - **Offline, "Play again" and "Restart" differ.** The result window's
   "Play again" goes to the next map; the debug panel's "Restart" replays
   the same one. In the sandbox "Play again" asks for both seats at once
@@ -121,6 +121,3 @@ more than that.
   Harmless today; bump the action when a newer major is out.
 - **Settings are saved only when you host, join or move the volume
   slider**, not on quit.
-- **Docs leftovers:** `docs/screenshots/m4b-menu.png` and
-  `m4b-waiting.png` are no longer linked; the roadmap table doesn't mark
-  M1 to M5 as done.

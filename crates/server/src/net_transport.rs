@@ -1,8 +1,9 @@
 //! Seats played over UDP.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
+use std::time::Duration;
 
-use hills_net::{ClientId, LeaveReason, NetEvent, NetServer};
+use hills_net::{ClientId, LeaveReason, NetEvent, NetServer, PlayerKey};
 use hills_proto::{ClientMsg, MATCH_FULL, ServerMsg};
 use hills_sim::PlayerId;
 
@@ -11,6 +12,11 @@ use crate::transport::{Departure, LocalTransport, Transport};
 /// Gives the seats it was created with to remote clients, in order of
 /// arrival. A client that connects when every seat is taken is told so and
 /// disconnected.
+///
+/// Clients are told apart by their [`PlayerKey`]. A reserved seat goes
+/// only to its last holder's key, and a client whose key matches a holder
+/// that has gone quiet takes over that seat at once: the player restarted
+/// the game and shouldn't wait for the dead connection to time out.
 pub struct NetTransport {
     net: NetServer,
     seats: Vec<NetSeat>,
@@ -21,9 +27,9 @@ struct NetSeat {
     seat: PlayerId,
     /// The connection that holds it.
     holder: Option<ClientId>,
-    /// Where its last holder connected from.
-    last_ip: Option<IpAddr>,
-    /// Kept for a holder from `last_ip` (see [`Transport::reserve`]).
+    /// Who its last holder was.
+    last_key: Option<PlayerKey>,
+    /// Kept for a holder with `last_key` (see [`Transport::reserve`]).
     reserved: bool,
 }
 
@@ -36,7 +42,7 @@ impl NetTransport {
                 .map(|&seat| NetSeat {
                     seat,
                     holder: None,
-                    last_ip: None,
+                    last_key: None,
                     reserved: false,
                 })
                 .collect(),
@@ -82,20 +88,47 @@ impl Transport for NetTransport {
                 NetEvent::Connected(id) => {
                     let addr = self.net.client_addr(id);
                     let from = addr.map_or_else(|| "?".into(), |a| a.to_string());
-                    let ip = addr.map(|a| a.ip());
-                    let kept_for_another = self
-                        .seats
-                        .iter()
-                        .any(|s| s.holder.is_none() && s.reserved && s.last_ip != ip);
-                    let free = self
-                        .seats
-                        .iter_mut()
-                        .find(|s| s.holder.is_none() && (!s.reserved || s.last_ip == ip));
-                    match free {
-                        Some(s) => {
-                            log::info!("{from} connected and holds {:?}", s.seat);
-                            s.holder = Some(id);
-                            s.last_ip = ip;
+                    let key = self.net.client_key(id);
+                    let theirs = |s: &NetSeat| key.is_some() && s.last_key == key;
+                    let replace_after = self.net.config().replace_after;
+                    // In order: their own seat, held by a connection that
+                    // has died unnoticed; their own seat, kept for them;
+                    // any seat that's free for all.
+                    let stale = self.seats.iter().position(|s| {
+                        theirs(s)
+                            && s.holder
+                                .and_then(|old| self.net.silence(old))
+                                .is_some_and(|quiet| quiet > replace_after)
+                    });
+                    let found = stale
+                        .or_else(|| {
+                            self.seats
+                                .iter()
+                                .position(|s| s.holder.is_none() && s.reserved && theirs(s))
+                        })
+                        .or_else(|| {
+                            self.seats
+                                .iter()
+                                .position(|s| s.holder.is_none() && !s.reserved)
+                        });
+                    let kept_for_another =
+                        self.seats.iter().any(|s| s.holder.is_none() && s.reserved);
+                    match found {
+                        Some(i) => {
+                            let s = &mut self.seats[i];
+                            if let Some(old) = s.holder.replace(id) {
+                                // The server above never hears of this:
+                                // to it the player was here all along.
+                                log::info!(
+                                    "{from} connected and takes over {:?} from its own silent \
+                                     connection",
+                                    s.seat
+                                );
+                                self.net.kick(old);
+                            } else {
+                                log::info!("{from} connected and holds {:?}", s.seat);
+                            }
+                            s.last_key = key;
                         }
                         None => {
                             log::info!("{from} connected, but the match is full");
@@ -121,8 +154,14 @@ impl Transport for NetTransport {
                         let (how, departure) = match why {
                             LeaveReason::Left => ("left", Departure::Left),
                             LeaveReason::Kicked => ("was disconnected", Departure::Left),
-                            LeaveReason::TimedOut => ("timed out", Departure::Dropped),
-                            LeaveReason::Failed => ("lost its connection", Departure::Dropped),
+                            LeaveReason::TimedOut => {
+                                let silent_for = self.net.config().timeout;
+                                ("timed out", Departure::Dropped { silent_for })
+                            }
+                            LeaveReason::Failed => {
+                                let silent_for = Duration::ZERO;
+                                ("lost its connection", Departure::Dropped { silent_for })
+                            }
                         };
                         log::info!("{seat:?} {how}");
                         self.free(seat);
