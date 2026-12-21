@@ -30,21 +30,12 @@ pub enum Connection {
 /// A UDP connection that has been welcomed.
 pub struct NetLink {
     client: Box<NetClient>,
-    player: PlayerId,
     inbox: VecDeque<ServerMsg>,
     /// Kept alive for as long as the connection runs through it.
     _bad_link: Option<BadLink>,
 }
 
 impl Connection {
-    /// The seat this connection plays as.
-    pub fn player(&self) -> PlayerId {
-        match self {
-            Self::Local(c) => c.player(),
-            Self::Net(n) => n.player,
-        }
-    }
-
     pub fn send(&mut self, msg: ClientMsg) -> Result<(), Lost> {
         match self {
             Self::Local(c) => c.send(msg).map_err(|_| Lost("the server stopped".into())),
@@ -146,8 +137,6 @@ pub fn resolve(addr: &str) -> Result<SocketAddr> {
 pub struct PendingJoin {
     client: Box<NetClient>,
     bad_link: Option<BadLink>,
-    /// The address as the player gave it.
-    pub addr: String,
 }
 
 impl PendingJoin {
@@ -167,11 +156,7 @@ impl PendingJoin {
             name: "player".into(),
         });
         log::info!("connecting to {server}");
-        Ok(Self {
-            client,
-            bad_link,
-            addr: addr.trim().to_string(),
-        })
+        Ok(Self { client, bad_link })
     }
 
     /// Call every frame. `Ok(Some(..))` once the server has welcomed us:
@@ -195,7 +180,6 @@ impl PendingJoin {
         Ok(Joining::Welcomed(
             Connection::Net(Box::new(NetLink {
                 client: self.client,
-                player: welcome.player,
                 inbox: msgs,
                 _bad_link: self.bad_link,
             })),

@@ -22,6 +22,11 @@ pub use wire::DecodeError;
 /// Bumped whenever a message layout changes; client and server must match.
 pub const PROTOCOL_VERSION: u32 = 7;
 
+/// How a [`ServerMsg::Refused`] reason begins when every seat is taken. A
+/// client that was in the match a moment ago may try again: its old
+/// connection may not have timed out yet.
+pub const MATCH_FULL: &str = "the match is full";
+
 /// How many ticks of events each snapshot carries: its own and the ones
 /// before it, so an event survives the loss of up to three snapshots in a
 /// row.

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use glam::{Mat4, Vec2};
 use hills_net::LinkParams;
-use hills_proto::{ClientMsg, MatchState};
+use hills_proto::{ClientMsg, MATCH_FULL, MatchState};
 use hills_server::{
     AiConfig, EmbeddedServer, MatchRules, NetConfig, Seat, ServerConfig, spawn_embedded, spawn_host,
 };
@@ -26,15 +26,15 @@ use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::camera::Projector;
 use crate::conn::{Joining, PendingJoin};
-use crate::debug_ui::{
-    self, DebugStats, DebugToggles, FpsCounter, OfflineToggles, OverChoice, TuningPanel,
-};
+use crate::debug_ui::{self, DebugStats, DebugToggles, FpsCounter, OfflineToggles, TuningPanel};
 use crate::game::Game;
 use crate::gpu::{self, Gpu};
-use crate::input::{ClickMode, DRAG_THRESHOLD_PX, InputState};
+use crate::input::{ClickMode, ClickTracker, DRAG_THRESHOLD_PX, InputState, group_key};
+use crate::match_ui::{self, Hud, Lobby, LobbyChoice, MatchResult, ResultChoice};
 use crate::menu::{self, MenuChoice, MenuState};
 use crate::render::{Renderer, Scene};
 use crate::selection::ScreenRect;
+use crate::settings::Settings;
 
 /// Behind the menu and the connecting screen (linear RGB).
 pub const BACKDROP: wgpu::Color = wgpu::Color {
@@ -43,6 +43,12 @@ pub const BACKDROP: wgpu::Color = wgpu::Color {
     b: 0.06,
     a: 1.0,
 };
+
+/// A join that is told the match is full keeps trying for this long: a
+/// player who dropped out can be back before the server has noticed they
+/// were gone.
+const JOIN_RETRY_FOR: Duration = Duration::from_secs(15);
+const JOIN_RETRY_EVERY: Duration = Duration::from_secs(1);
 
 /// Window options from the command line.
 #[derive(Clone)]
@@ -170,8 +176,21 @@ struct Session {
     renderer: Renderer,
     tuning: TuningPanel,
     kind: Kind,
+    /// The [`Game::map_version`] the renderer was built for.
+    map_version: u32,
     /// The embedded server, when we run one (offline and hosting).
     server: Option<EmbeddedServer>,
+}
+
+/// The join being attempted, for trying again while the match is full.
+struct JoinAttempt {
+    addr: String,
+    bad_link: Option<LinkParams>,
+    since: Instant,
+    /// The server has said the match is full.
+    full: bool,
+    /// When to try again after that.
+    retry_at: Option<Instant>,
 }
 
 enum Kind {
@@ -194,6 +213,8 @@ struct Running {
     /// while `joining`, else the menu.
     session: Option<Session>,
     joining: Option<PendingJoin>,
+    /// Set from the start of a join until it succeeds or is given up.
+    attempt: Option<JoinAttempt>,
     menu: MenuState,
     options: Options,
     egui_renderer: egui_wgpu::Renderer,
@@ -208,6 +229,7 @@ struct Running {
     window: Arc<Window>,
     input: InputState,
     click_mode: ClickMode,
+    clicks: ClickTracker,
     /// Whether the crosshair cursor is showing.
     crosshair: bool,
     fps: FpsCounter,
@@ -337,7 +359,8 @@ impl Running {
         let mut running = Self {
             session: None,
             joining: None,
-            menu: MenuState::default(),
+            attempt: None,
+            menu: MenuState::from(&Settings::load()),
             egui_renderer,
             egui_state,
             egui_ctx,
@@ -352,6 +375,7 @@ impl Running {
                 ..Default::default()
             },
             click_mode: ClickMode::default(),
+            clicks: ClickTracker::default(),
             crosshair: false,
             fps: FpsCounter::default(),
             last_frame: Instant::now(),
@@ -385,12 +409,14 @@ impl Running {
         );
         self.session = Some(Session {
             tuning: TuningPanel::new(&game.config),
+            map_version: game.map_version,
             game,
             renderer,
             kind,
             server,
         });
         self.joining = None;
+        self.attempt = None;
         self.menu.notice = None;
         self.click_mode = ClickMode::default();
         self.input.drag_start = None;
@@ -425,8 +451,39 @@ impl Running {
 
     fn start_join(&mut self, addr: &str, bad_link: Option<LinkParams>) -> Result<()> {
         self.joining = Some(PendingJoin::start(addr, bad_link)?);
+        self.attempt = Some(JoinAttempt {
+            addr: addr.to_string(),
+            bad_link,
+            since: Instant::now(),
+            full: false,
+            retry_at: None,
+        });
         self.menu.notice = None;
         Ok(())
+    }
+
+    /// The match on screen got a new map (a re-roll or a rematch): the
+    /// renderer's terrain and models are for the old one.
+    fn follow_new_map(&mut self) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        if session.map_version == session.game.map_version {
+            return;
+        }
+        session.renderer = Renderer::new(
+            &self.gpu.device,
+            self.scene_format,
+            (self.surface_config.width, self.surface_config.height),
+            &self.gpu.queue,
+            &session.game.map,
+            session.game.config.map.deep_depth,
+            self.gpu.wireframe,
+        );
+        session.map_version = session.game.map_version;
+        session.tuning = TuningPanel::new(&session.game.config);
+        self.click_mode = ClickMode::default();
+        self.input.drag_start = None;
     }
 
     /// Ends the match on screen (or the join in progress) and shows the
@@ -436,6 +493,7 @@ impl Running {
         // host's server tells the joiner.
         self.session = None;
         self.joining = None;
+        self.attempt = None;
         if let Some(notice) = &notice {
             log::info!("{notice}");
         }
@@ -491,7 +549,10 @@ impl Running {
                     self.input.keys.clear();
                 }
             }
-            WindowEvent::ModifiersChanged(m) => self.input.shift = m.state().shift_key(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.input.shift = m.state().shift_key();
+                self.input.ctrl = m.state().control_key();
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
@@ -519,7 +580,11 @@ impl Running {
                                 KeyCode::F2 if matches!(session.kind, Kind::Offline { .. }) => {
                                     session.tuning.open = !session.tuning.open;
                                 }
-                                _ => {}
+                                _ => match group_key(code) {
+                                    Some(n) if self.input.ctrl => game.set_group(n),
+                                    Some(n) => game.select_group(n, self.input.shift, now),
+                                    None => {}
+                                },
                             }
                         }
                         self.input.keys.insert(code);
@@ -562,7 +627,13 @@ impl Running {
                         if let Some(start) = self.input.drag_start.take() {
                             let add = self.input.shift;
                             if start.distance(cursor) < DRAG_THRESHOLD_PX {
-                                game.click_select(&proj, cursor, add);
+                                let double = self.clicks.click(cursor, now);
+                                let hit = game.click_select(&proj, cursor, add);
+                                // A double click on a unit takes all of
+                                // them on screen.
+                                if double && hit.is_some() {
+                                    game.select_visible(&proj, viewport, add);
+                                }
                             } else {
                                 game.box_select(
                                     &proj,
@@ -600,7 +671,25 @@ impl Running {
                     Ok(game) => self.open(game, Kind::Join, None),
                     Err(e) => self.leave(Some(format!("Couldn't join: {e:#}"))),
                 },
-                Err(lost) => self.leave(Some(format!("Couldn't join: {lost}"))),
+                Err(lost) => match &mut self.attempt {
+                    Some(attempt)
+                        if lost.0.contains(MATCH_FULL)
+                            && attempt.since.elapsed() < JOIN_RETRY_FOR =>
+                    {
+                        attempt.full = true;
+                        attempt.retry_at = Some(now + JOIN_RETRY_EVERY);
+                    }
+                    _ => self.leave(Some(format!("Couldn't join: {lost}"))),
+                },
+            }
+        }
+        if let Some(attempt) = &mut self.attempt
+            && attempt.retry_at.is_some_and(|at| now >= at)
+        {
+            attempt.retry_at = None;
+            match PendingJoin::start(&attempt.addr, attempt.bad_link) {
+                Ok(pending) => self.joining = Some(pending),
+                Err(e) => self.leave(Some(format!("Couldn't join: {e:#}"))),
             }
         }
         // A match whose server has gone or sent us away ends here.
@@ -612,18 +701,21 @@ impl Running {
             self.leave(Some(format!("The match ended: {lost}.")));
         }
         if self.session.is_some() {
+            self.follow_new_map();
             self.frame_match(now, dt)?;
             return Ok(Flow::Continue);
         }
 
         // The menu, or the connecting screen.
         let raw_input = self.egui_state.take_egui_input(&self.window);
-        let (menu, joining) = (&mut self.menu, &self.joining);
+        let (menu, attempt) = (&mut self.menu, &self.attempt);
         let (mut choice, mut cancel) = (None, false);
         let output = self.egui_ctx.run_ui(raw_input, |ui| {
             let ctx = ui.ctx().clone();
-            match joining {
-                Some(pending) => cancel = menu::connecting(&ctx, &pending.addr),
+            match attempt {
+                Some(attempt) => {
+                    cancel = menu::connecting(&ctx, attempt.addr.trim(), attempt.full);
+                }
                 None => choice = menu::show(&ctx, menu),
             }
         });
@@ -637,8 +729,14 @@ impl Running {
                 self.options.opponent = Opponent::Ai;
                 self.start_offline()
             }
-            Some(MenuChoice::Host(port)) => self.start_host(port),
-            Some(MenuChoice::Join(addr)) => self.start_join(&addr, None),
+            Some(MenuChoice::Host(port)) => {
+                self.menu.settings().save();
+                self.start_host(port)
+            }
+            Some(MenuChoice::Join(addr)) => {
+                self.menu.settings().save();
+                self.start_join(&addr, None)
+            }
         };
         if let Err(e) = started {
             log::error!("{e:#}");
@@ -712,18 +810,30 @@ impl Running {
         };
         let result = game.result();
         let my_team = game.me().team();
-        // What the top banner says while the match isn't running.
-        let banner: Vec<String> = match (game.match_state(), &*kind) {
-            (MatchState::Waiting, Kind::Host { share }) => vec![
-                "Waiting for an opponent".into(),
-                format!("They can join at {share}"),
-            ],
-            (MatchState::Waiting, _) => vec!["Waiting for the other player".into()],
-            (MatchState::Starting { .. }, _) => {
-                let secs = game.starts_in(now).unwrap_or(0.0).ceil().max(1.0);
-                vec![format!("Starting in {secs:.0}")]
-            }
+        let state = game.match_state();
+        let before_start = matches!(
+            state,
+            MatchState::Waiting | MatchState::Lobby | MatchState::Starting { .. }
+        );
+        let starts_in = game.starts_in(now);
+        let hud = Hud {
+            tallies: match_ui::tally(&game.view),
+            ticks_left: game.ticks_left(),
+            selected: game.selection.ids().len(),
+            me: my_team,
+        };
+        // The other player dropped out mid-match: say how long they have.
+        let away: Vec<String> = match (state, my_team) {
+            (MatchState::Playing, Some(me)) => game
+                .forfeits_in(me.opponent(), now)
+                .map(|secs| match_ui::away_text(me.opponent(), secs).to_vec())
+                .unwrap_or_default(),
             _ => Vec::new(),
+        };
+        let (mut lobby_choice, mut result_choice) = (LobbyChoice::None, ResultChoice::None);
+        let share = match &*kind {
+            Kind::Host { share } => Some(share.clone()),
+            _ => None,
         };
         let (mut tuned, mut restart, mut leave) = (None, false, false);
         let mut show_paths = game.show_paths();
@@ -767,15 +877,33 @@ impl Running {
             if offline {
                 tuned = tuning.show(&ctx, &game.config);
             }
+            match_ui::hud(&ctx, &hud);
             match result {
                 Some((outcome, reason)) => {
-                    match debug_ui::match_over(&ctx, outcome, reason, my_team, offline) {
-                        OverChoice::Restart => restart = true,
-                        OverChoice::Leave => leave = true,
-                        OverChoice::None => {}
-                    }
+                    result_choice = match_ui::result(
+                        &ctx,
+                        &MatchResult {
+                            outcome,
+                            reason,
+                            roster: game.roster(),
+                            mine: game.mine(),
+                        },
+                    );
                 }
-                None if !banner.is_empty() => debug_ui::status(&ctx, &banner),
+                None if before_start => {
+                    lobby_choice = match_ui::lobby(
+                        &ctx,
+                        &Lobby {
+                            roster: game.roster(),
+                            me: my_team,
+                            map_seed: game.map_seed,
+                            state,
+                            starts_in,
+                            share: share.as_deref(),
+                        },
+                    );
+                }
+                None if !away.is_empty() => debug_ui::status(&ctx, &away),
                 None => {}
             }
             if let Some((cursor, bonus)) = hover {
@@ -822,6 +950,25 @@ impl Running {
             }
         });
         game.set_active_seat(seat);
+        // A failed send means the server is gone, which the next poll
+        // reports.
+        let _ = match lobby_choice {
+            LobbyChoice::Ready(ready) => game.set_ready(ready),
+            LobbyChoice::Reroll => game.reroll(),
+            LobbyChoice::Leave => {
+                leave = true;
+                Ok(())
+            }
+            LobbyChoice::None => Ok(()),
+        };
+        let _ = match result_choice {
+            ResultChoice::Rematch(rematch) => game.ask_rematch(rematch),
+            ResultChoice::Leave => {
+                leave = true;
+                Ok(())
+            }
+            ResultChoice::None => Ok(()),
+        };
         if let Some(config) = tuned {
             game.send_debug(ClientMsg::DebugSetConfig(Box::new(config.clone())))?;
             game.config = config;

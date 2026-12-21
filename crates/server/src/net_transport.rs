@@ -3,7 +3,7 @@
 use std::net::{IpAddr, SocketAddr};
 
 use hills_net::{ClientId, LeaveReason, NetEvent, NetServer};
-use hills_proto::{ClientMsg, ServerMsg};
+use hills_proto::{ClientMsg, MATCH_FULL, ServerMsg};
 use hills_sim::PlayerId;
 
 use crate::transport::{Departure, LocalTransport, Transport};
@@ -100,16 +100,13 @@ impl Transport for NetTransport {
                         None => {
                             log::info!("{from} connected, but the match is full");
                             let reason = if kept_for_another {
-                                "the match is full (a seat is kept for a player who dropped out)"
+                                format!(
+                                    "{MATCH_FULL} (a seat is kept for a player who dropped out)"
+                                )
                             } else {
-                                "the match is full"
+                                MATCH_FULL.to_string()
                             };
-                            self.net.send(
-                                id,
-                                &ServerMsg::Refused {
-                                    reason: reason.into(),
-                                },
-                            );
+                            self.net.send(id, &ServerMsg::Refused { reason });
                             self.net.kick(id);
                         }
                     }

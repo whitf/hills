@@ -554,10 +554,12 @@ fn one_client_plays_the_servers_ai() {
 
 /// Two bots in a running match.
 fn playing() -> (Server<NetTransport>, Bot, Bot) {
-    playing_by(rules(), SimConfig::default())
+    playing_by(rules(), SimConfig::default(), true)
 }
 
-fn playing_by(rules: MatchRules, sim: SimConfig) -> (Server<NetTransport>, Bot, Bot) {
+/// Two bots in a running match with these rules and tuning. With `plays`
+/// off they never give an order.
+fn playing_by(rules: MatchRules, sim: SimConfig, plays: bool) -> (Server<NetTransport>, Bot, Bot) {
     let mut server = listen(
         ServerConfig {
             seed: 1,
@@ -568,6 +570,8 @@ fn playing_by(rules: MatchRules, sim: SimConfig) -> (Server<NetTransport>, Bot, 
         &BOTH,
     );
     let (mut a, mut b) = (Bot::join(addr(&server)), Bot::join(addr(&server)));
+    a.plays = plays;
+    b.plays = plays;
     run(
         &mut server,
         &mut [&mut a, &mut b],
@@ -606,7 +610,7 @@ fn leaving_mid_match_forfeits_it() {
 
 #[test]
 fn going_silent_mid_match_forfeits_it_after_the_timeout() {
-    let (mut server, mut a, b) = playing();
+    let (mut server, mut a, b) = quiet_match(0);
     let silent = Instant::now();
     // `b` is never pumped again: a frozen or unplugged machine.
     run(
@@ -1022,22 +1026,21 @@ fn the_whole_flow_survives_a_bad_link() {
     rematch(&mut server, &mut a, &mut b, tick);
 }
 
-/// A running match in which nothing happens, so only leaving can end it.
-/// Bots tick thousands of times a second here, so `grace_ticks` is not
-/// thirty seconds' worth.
+/// A running match in which nothing happens (no orders, no clock), so
+/// only leaving can end it. The tests tick thousands of times a second,
+/// so a connection's timeout is a long time in ticks: a match that played
+/// itself could be over before a drop is even noticed.
 fn quiet_match(grace_ticks: u32) -> (Server<NetTransport>, Bot, Bot) {
     let mut sim = SimConfig::default();
     sim.limits.time_limit = 0.0;
-    let (server, mut a, mut b) = playing_by(
+    playing_by(
         MatchRules {
             grace_ticks,
             ..rules()
         },
         sim,
-    );
-    a.plays = false;
-    b.plays = false;
-    (server, a, b)
+        false,
+    )
 }
 
 #[test]

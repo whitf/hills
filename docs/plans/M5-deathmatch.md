@@ -1,6 +1,6 @@
 # M5 — Deathmatch, complete
 
-**Status:** decisions signed off 2026-12-20; M5a done and merged; M5b next.
+**Status:** decisions signed off 2026-12-20; M5a and M5b done and merged; M5c next.
 
 Goal: a match that feels finished from start to end: lobby, countdown,
 fight, result, rematch, with a HUD, control groups and sound.
@@ -100,20 +100,32 @@ spectators, hand-made maps, new modes.
 
 ## M5b tasks (branch `m5b-hud-controls`)
 
-- [ ] The game follows a new `Welcome` mid-connection (re-roll, rematch):
-  new map, new team, snapshot buffer and selection reset.
-- [ ] Lobby screen: both seats, ready buttons, the seed and a re-roll
-  button for blue. Replaces the automatic "ready".
-- [ ] Result screen: outcome and reason, "Play again" (rematch), who has
-  asked, "Back to menu".
-- [ ] "Opponent dropped out, forfeits in N s" banner; a joining game
-  that is told the match is full keeps retrying for a while.
-- [ ] HUD: units alive and total HP per side, match clock, selection
-  count.
-- [ ] Control groups (`Ctrl+1..9`, `1..9`, double tap centers) and
-  double-click select, with tests in `selection.rs`.
-- [ ] The menu keeps the last address and port.
-- [ ] `--screenshot --ui` shots of the new screens; README; merge; CI.
+- [x] The game follows a new `Welcome` mid-connection (re-roll, rematch):
+  new map, new team, snapshot buffer, camera, selection and groups reset;
+  the window rebuilds the renderer.
+- [x] Lobby window: both seats, ready buttons, the seed and "Another map"
+  for blue. Replaces the automatic "ready".
+- [x] Result window: outcome and reason, "Play again" (rematch), what the
+  other player has said, "Back to menu". Offline against the AI, "Play
+  again" starts the next map at once.
+- [x] "Red lost their connection, they forfeit in N s" banner. A join
+  that is told the match is full keeps trying for 15 s.
+- [x] HUD: units alive and total HP per side, match clock (red in the
+  last 30 s), selection count.
+- [x] Control groups (`Ctrl+1..9`, `1..9`, shift adds, double tap
+  centers) and double-click select, with tests.
+- [x] The menu keeps the last address and port (`settings.rs`).
+- [x] `--screenshot --ui lobby|waiting|starting|hud|away|over|rematch`;
+  README, DESIGN, ARCHITECTURE; merge; CI.
+
+### M5b notes
+
+- Checked in a window on one machine: host and join reach the lobby.
+  Clicking through ready, a match and a rematch was only run in tests
+  (two `Game`s over UDP), not by hand.
+- The lobby shows sides, not names: the game doesn't ask for a name.
+- Offline, the debug panel's "Restart" replays the same map; the result
+  window's "Play again" goes to the next one.
 
 ## M5c tasks (branch `m5c-audio-polish`)
 

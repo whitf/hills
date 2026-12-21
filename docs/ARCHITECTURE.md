@@ -184,16 +184,27 @@ with two local seats (or one local seat and an AI seat).
 - `winit` event loop, `wgpu` renderer, `egui` for UI and debug panels.
 - The window (`app.rs`) shows one of three things: the start menu, a
   connecting screen while a join is in progress (`PendingJoin`, polled
-  each frame so the window never blocks on the network), or a match (a
+  each frame so the window never blocks on the network; a join told the
+  match is full is retried for 15 s), or a match (a
   `Session`: the `Game`, its renderer and, when offline or hosting, the
   embedded server). `--offline`, `--host` and `--join` skip the menu.
 - `Game` (`game.rs`) holds everything about a match that doesn't need a
   window: the `Connection`, the snapshot buffer, camera and selection.
-  It takes "my team" from the seat the server gave it, never assuming
-  blue, and follows the server's `MatchState` for the waiting, countdown
-  and match-over banners. A lost connection comes back from `Game::poll`
+  It takes "my team" from the server's latest `Welcome`, never assuming
+  blue, and follows the server's `MatchState` and `Roster`. A `Welcome`
+  in the middle of a connection (another map, a rematch) starts the game
+  over: new map, snapshot buffer, camera, selection and groups;
+  `Game::map_version` tells the window to rebuild the renderer. A lost connection comes back from `Game::poll`
   as an error with a reason fit to show, and the window returns to the
   menu with it.
+- `match_ui.rs` draws what a match shows over the field: the HUD (each
+  army's units and HP, the clock, the selection count), the lobby before
+  a network match and the result after any match. They return what the
+  player clicked; the window sends it.
+- Control groups (`selection.rs`) exist only in the client. The server
+  sees ordinary commands.
+- `settings.rs` keeps the menu's last address and port in a small text
+  file in the user's config directory.
 - Tuning, restart, path drawing and seat switching are debug tools for
   offline play. They are hidden in network matches, where the server
   ignores them anyway (`ServerConfig::allow_debug`).

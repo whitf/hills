@@ -26,7 +26,7 @@ cargo test --workspace
 # Render a fixed scene to a PNG and exit (needs a GPU):
 cargo run -p hills-client -- --screenshot out.png [--seed N] [--ticks N] \
     [--camera x,z,dist] [--select-all] [--paths] \
-    [--ui menu|menu-notice|connecting|waiting|starting|over]
+    [--ui menu|menu-notice|connecting|waiting|lobby|starting|hud|away|over|rematch]
 ```
 
 On Fedora the client needs Vulkan: `sudo dnf install vulkan-loader
@@ -36,6 +36,10 @@ Controls:
 
 - Arrow keys or screen edges to pan, scroll to zoom.
 - Left-click or drag to select, shift to add, Esc to deselect.
+  Double-click a unit to select all your units on screen.
+- `Ctrl+1` to `Ctrl+9` store the selection as a control group; `1` to `9`
+  select it again (shift adds it), and pressed twice quickly move the
+  camera to it.
 - Right-click the ground to move, or an enemy to attack.
 - `A` then left-click: attack-move. `S`: stop. `H`: hold position.
 - Hover over an enemy with units selected to see your damage bonus or
@@ -53,10 +57,16 @@ hills --host [port]        # you play blue; waits for the other player
 hills --join <address>     # you play red; address is a name or IP, port optional
 ```
 
-The match starts with a 3 s countdown once both players are in and ready.
-It lasts at most 8 minutes; then the army with more health left wins. A
-player who quits forfeits. A player whose connection drops has 30 s to
-join again before forfeiting.
+Before the match both players see who is in and which map it will be;
+blue can draw another map. The match starts with a 3 s countdown once
+both have clicked "Ready". It lasts at most 8 minutes; then the army with
+more health left wins. Afterwards "Play again" asks for a rematch: when
+both ask, they play the next map with sides swapped.
+
+A player who quits forfeits. A player whose connection drops has 30 s to
+come back before forfeiting: start the game and join the same address
+again (if the server hasn't noticed the drop yet it says the match is
+full, and the game keeps trying for 15 s).
 
 - The host's game shows the address to give the other player. Both
   computers must reach each other: the same LAN, a VPN, or a forwarded
@@ -81,11 +91,18 @@ join again before forfeiting.
 
 ![The start menu](docs/screenshots/m4b-menu.png)
 
-![Hosting, waiting for the other player](docs/screenshots/m4b-waiting.png)
+![The lobby before a match](docs/screenshots/m5b-lobby.png)
+
+![After a match](docs/screenshots/m5b-rematch.png)
+
+The menu remembers the last address and port in
+`~/.config/hills/settings.txt`.
 
 ## Status
 
-M4 is built: matches against the AI or against another player over UDP.
+M5 is under way (lobby, rematch, time limit, HUD and control groups are
+built; sound is next). Matches are against the AI or against another
+player over UDP.
 Maps have a river with fords, trees, ruins, houses and towers, all drawn
 with models built from Blender scripts ([assets](assets/README.md)), with
 water and sun shadows. Units find slope-aware paths around obstacles.

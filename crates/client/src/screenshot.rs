@@ -18,7 +18,10 @@ use crate::gpu::{self, Gpu};
 use crate::menu::{self, MenuState};
 use crate::net::view_of;
 use crate::render::{Renderer, Scene};
+use hills_proto::{EndReason, MatchState, Roster, SeatInfo, SeatStatus};
 use hills_sim::{Outcome, Team};
+
+use crate::match_ui::{self, Hud, Lobby, MatchResult};
 
 pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 720;
@@ -44,12 +47,26 @@ pub enum UiShot {
     /// The menu after a failed join.
     MenuNotice,
     Connecting,
-    /// The host's banner while waiting for an opponent.
+    /// The host's lobby while waiting for an opponent.
     Waiting,
+    /// The lobby with both players in, one of them ready.
+    Lobby,
+    /// The lobby during the countdown.
     Starting,
-    /// The match-over banner after a forfeit.
+    /// A match in progress: just the HUD.
+    Hud,
+    /// The banner while the other player has dropped out.
+    Away,
+    /// The result after a forfeit, the other player gone.
     Over,
+    /// The result after time ran out, the other player asking for a
+    /// rematch.
+    Rematch,
 }
+
+/// The names `--ui` takes, for messages.
+pub const UI_SHOTS: &str =
+    "menu, menu-notice, connecting, waiting, lobby, starting, hud, away, over or rematch";
 
 impl UiShot {
     pub fn parse(s: &str) -> Option<Self> {
@@ -58,18 +75,70 @@ impl UiShot {
             "menu-notice" => Self::MenuNotice,
             "connecting" => Self::Connecting,
             "waiting" => Self::Waiting,
+            "lobby" => Self::Lobby,
             "starting" => Self::Starting,
+            "hud" => Self::Hud,
+            "away" => Self::Away,
             "over" => Self::Over,
+            "rematch" => Self::Rematch,
             _ => return None,
         })
     }
 
     /// Whether the match is drawn behind it.
     fn over_scene(self) -> bool {
-        matches!(self, Self::Waiting | Self::Starting | Self::Over)
+        !matches!(self, Self::Menu | Self::MenuNotice | Self::Connecting)
     }
 
-    fn draw(self, ctx: &egui::Context) {
+    fn draw(self, ctx: &egui::Context, game: &Game) {
+        let seat = |status, ready, rematch| SeatInfo {
+            status,
+            name: String::new(),
+            ready,
+            rematch,
+        };
+        let here = SeatStatus::Here;
+        let lobby = |state, starts_in, blue_ready, red: SeatInfo| {
+            let roster = Roster {
+                seats: [seat(here, blue_ready, false), red],
+            };
+            match_ui::lobby(
+                ctx,
+                &Lobby {
+                    roster: &roster,
+                    me: Some(Team::A),
+                    map_seed: game.map_seed,
+                    state,
+                    starts_in,
+                    share: Some("192.168.1.20:47800"),
+                },
+            );
+        };
+        let result = |outcome, reason, red: SeatInfo| {
+            let roster = Roster {
+                seats: [seat(here, false, false), red],
+            };
+            match_ui::result(
+                ctx,
+                &MatchResult {
+                    outcome,
+                    reason,
+                    roster: &roster,
+                    mine: &[Team::A.player()],
+                },
+            );
+        };
+        if self.over_scene() {
+            match_ui::hud(
+                ctx,
+                &Hud {
+                    tallies: match_ui::tally(&game.view),
+                    ticks_left: game.ticks_left(),
+                    selected: game.selection.ids().len(),
+                    me: Some(Team::A),
+                },
+            );
+        }
         match self {
             Self::Menu => {
                 menu::show(ctx, &mut MenuState::default());
@@ -82,25 +151,33 @@ impl UiShot {
                 menu::show(ctx, &mut state);
             }
             Self::Connecting => {
-                menu::connecting(ctx, "192.168.1.20");
+                menu::connecting(ctx, "192.168.1.20", false);
             }
-            Self::Waiting => debug_ui::status(
-                ctx,
-                &[
-                    "Waiting for an opponent".into(),
-                    "They can join at 192.168.1.20:47800".into(),
-                ],
+            Self::Waiting => lobby(
+                MatchState::Waiting,
+                None,
+                false,
+                seat(SeatStatus::Empty, false, false),
             ),
-            Self::Starting => debug_ui::status(ctx, &["Starting in 3".into()]),
-            Self::Over => {
-                debug_ui::match_over(
-                    ctx,
-                    Outcome::Won(Team::A),
-                    hills_proto::EndReason::Forfeit,
-                    Some(Team::A),
-                    false,
-                );
-            }
+            Self::Lobby => lobby(MatchState::Lobby, None, false, seat(here, true, false)),
+            Self::Starting => lobby(
+                MatchState::Starting { ticks: 60 },
+                Some(3.0),
+                true,
+                seat(here, true, false),
+            ),
+            Self::Hud => {}
+            Self::Away => debug_ui::status(ctx, &match_ui::away_text(Team::B, 24.0)),
+            Self::Over => result(
+                Outcome::Won(Team::A),
+                EndReason::Forfeit,
+                seat(SeatStatus::Empty, false, false),
+            ),
+            Self::Rematch => result(
+                Outcome::Won(Team::B),
+                EndReason::TimeUp,
+                seat(here, false, true),
+            ),
         }
     }
 }
@@ -231,8 +308,8 @@ fn render(gpu: &Gpu, game: &Game, ui: Option<UiShot>) -> Result<Vec<u8>> {
         // Twice, seconds apart: windows find their size on the first pass
         // and have finished fading in by the second. The first pass's
         // textures (the font atlas) still count.
-        let mut first = ctx.run_ui(input(0.0), |u| ui.draw(u.ctx()));
-        let mut output = ctx.run_ui(input(5.0), |u| ui.draw(u.ctx()));
+        let mut first = ctx.run_ui(input(0.0), |u| ui.draw(u.ctx(), game));
+        let mut output = ctx.run_ui(input(5.0), |u| ui.draw(u.ctx(), game));
         let jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
         let mut egui_renderer = egui_wgpu::Renderer::new(
             device,
