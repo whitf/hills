@@ -140,11 +140,13 @@ M3 plan.
 
 ## Controls (RTS standard)
 
-- Left-click / drag-box to select; shift to add; double-click to select all
-  visible units.
+- Left-click / drag-box to select; shift to add; double-click a unit to
+  select all your units on screen.
 - Right-click ground to move; right-click enemy to attack.
 - `A` + click: attack-move. `S`: stop. `H`: hold position.
-- Control groups `Ctrl+1..9` / `1..9`.
+- Control groups: `Ctrl+1..9` stores the selection, `1..9` selects it
+  (shift adds), twice quickly centers the camera on it. Dead units drop
+  out. Groups are forgotten when a new match starts.
 - Camera: edge-pan and arrow-key pan (letters are orders, so no WASD),
   scroll to zoom, middle-drag or `Q/E` to rotate (to be decided: AoE uses a
   fixed camera angle, and we may lock it).

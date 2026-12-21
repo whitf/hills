@@ -184,7 +184,6 @@ impl SnapshotBuffer {
             .clamp(p.interp_delay, p.max_interp_delay.max(p.interp_delay))
     }
 
-    #[cfg(test)]
     pub fn params(&self) -> &ClockParams {
         &self.params
     }

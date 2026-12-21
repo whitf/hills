@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use glam::{Vec2, Vec3};
 use hills_net::NetStats;
-use hills_proto::{ClientMsg, EndReason, MatchState, PROTOCOL_VERSION, ServerMsg, UnitPath};
+use hills_proto::{
+    ClientMsg, EndReason, MatchState, PROTOCOL_VERSION, Roster, SeatStatus, ServerMsg, UnitPath,
+};
 use hills_server::LocalConnection;
 use hills_sim::{
     Command, Event, Map, Outcome, PlayerId, ProjectileId, SimConfig, TICK_HZ, Team, UnitId, rules,
@@ -19,7 +21,7 @@ use crate::camera::{CameraParams, Projector, RtsCamera};
 use crate::net::{ClockParams, SnapshotBuffer, View, ViewUnit};
 use crate::picking::{self, PickParams};
 use crate::render::{MeshInstance, OverlayVertex, overlay};
-use crate::selection::{ScreenRect, Selection};
+use crate::selection::{ControlGroups, ScreenRect, Selection};
 
 /// Linear RGB team colors.
 pub const TEAM_A_COLOR: [f32; 3] = [0.10, 0.28, 0.85];
@@ -93,6 +95,11 @@ struct Dying {
     born: Instant,
 }
 
+/// How long `ticks` sim ticks take.
+fn ticks_time(ticks: u32) -> Duration {
+    Duration::from_secs_f64(f64::from(ticks) / f64::from(TICK_HZ))
+}
+
 fn age(now: Instant, born: Instant, life: Duration) -> f32 {
     now.saturating_duration_since(born).as_secs_f32() / life.as_secs_f32()
 }
@@ -103,7 +110,19 @@ pub struct Game {
     /// Snapshots from the first drive the view (all seats see the same
     /// world); commands go out on the active seat.
     conns: Vec<Connection>,
+    /// Who each seat plays, as its last welcome said (a rematch swaps
+    /// sides).
+    players: Vec<PlayerId>,
     active: usize,
+    /// The seed of the map on screen.
+    pub map_seed: u64,
+    /// Counts the maps this game has shown: goes up when the server sets
+    /// up a new match, so the renderer knows to rebuild.
+    pub map_version: u32,
+    /// Who is in the match, as the server last said.
+    roster: Roster,
+    /// When each team's dropped-out player forfeits.
+    forfeits_at: [Option<Instant>; 2],
     /// Where the match stands, as the server last said.
     match_state: MatchState,
     /// When a counted-down start is due.
@@ -112,6 +131,7 @@ pub struct Game {
     pub view: View,
     pub camera: RtsCamera,
     pub selection: Selection,
+    groups: ControlGroups,
     pub markers: Vec<Marker>,
     /// The match's tuning, as the server last confirmed or we last sent.
     pub config: SimConfig,
@@ -166,14 +186,16 @@ impl Game {
         if welcomes.iter().any(Option::is_none) {
             bail!("not every seat was welcomed");
         }
+        let players: Vec<PlayerId> = welcomes.iter().flatten().map(|w| w.player).collect();
         let welcome = welcomes
             .swap_remove(0)
             .context("no welcome from the server")?;
         let conns = conns.into_iter().map(Connection::Local).collect();
         let mut game = Self::start(conns, welcome, ClockParams::default())?;
+        game.players = players;
         let now = Instant::now();
         for msg in early {
-            game.handle(0, msg, now);
+            game.handle(0, msg, now)?;
         }
         Ok(game)
     }
@@ -184,46 +206,52 @@ impl Game {
         Self::start(vec![conn], welcome, ClockParams::networked())
     }
 
-    /// Regenerates the map from the welcome and checks it against the
+    /// Regenerates the map a welcome describes and checks it against the
     /// server's hash.
-    fn start(mut conns: Vec<Connection>, welcome: Welcome, clock: ClockParams) -> Result<Self> {
-        let Welcome {
-            player,
-            map_seed,
-            map_hash,
-            config,
-        } = welcome;
-        let map = Map::generate(map_seed, &config.terrain, &config.map);
-        if map.content_hash() != map_hash {
-            bail!(
+    fn build_map(welcome: &Welcome) -> Result<Map, Lost> {
+        let config = &welcome.config;
+        let map = Map::generate(welcome.map_seed, &config.terrain, &config.map);
+        if map.content_hash() != welcome.map_hash {
+            return Err(Lost(format!(
                 "this game builds a different map than the server's (hash {:016x}, server \
-                 {map_hash:016x}): the two are different versions",
-                map.content_hash()
-            );
+                 {:016x}): the two are different versions",
+                map.content_hash(),
+                welcome.map_hash
+            )));
         }
-        // Look at our own army, from a little toward the middle.
+        Ok(map)
+    }
+
+    /// A camera over `player`'s own army, from a little toward the middle.
+    fn home_camera(map: &Map, config: &SimConfig, player: PlayerId) -> RtsCamera {
         let team = player.team().unwrap_or(Team::A);
         let home = config.terrain.spawn_center(team);
         let center = map.terrain().center();
         let start = home + (center - home).normalize_or_zero() * 25.0;
-        let camera = RtsCamera::new(CameraParams::default(), start, 80.0, map.terrain());
-        // There is no lobby screen yet (M5b), so we are always ready. A
-        // server that isn't waiting for players ignores it.
-        for conn in &mut conns {
-            conn.send(ClientMsg::Ready(true))?;
-        }
+        RtsCamera::new(CameraParams::default(), start, 80.0, map.terrain())
+    }
+
+    fn start(conns: Vec<Connection>, welcome: Welcome, clock: ClockParams) -> Result<Self> {
+        let map = Self::build_map(&welcome)?;
+        let camera = Self::home_camera(&map, &welcome.config, welcome.player);
         Ok(Self {
             map,
+            players: vec![welcome.player; conns.len()],
             conns,
             active: 0,
+            map_seed: welcome.map_seed,
+            map_version: 0,
+            roster: Roster::default(),
+            forfeits_at: [None; 2],
             match_state: MatchState::Playing,
             starts_at: None,
             buffer: SnapshotBuffer::new(clock),
             view: View::default(),
             camera,
             selection: Selection::default(),
+            groups: ControlGroups::default(),
             markers: Vec::new(),
-            config: *config,
+            config: *welcome.config,
             dying: Vec::new(),
             flashes: Vec::new(),
             shot_starts: HashMap::new(),
@@ -236,15 +264,50 @@ impl Game {
         })
     }
 
+    /// The server set up a new match on this connection (another map
+    /// before the start, or a rematch): everything about the old one goes.
+    fn new_match(&mut self, welcome: Welcome) -> Result<(), Lost> {
+        log::info!(
+            "new match: map {}, playing {:?}",
+            welcome.map_seed,
+            welcome.player.team()
+        );
+        self.map = Self::build_map(&welcome)?;
+        self.map_seed = welcome.map_seed;
+        self.map_version += 1;
+        self.camera = Self::home_camera(&self.map, &welcome.config, welcome.player);
+        self.config = *welcome.config;
+        // Ticks start over, so the old snapshots mean nothing.
+        self.buffer = SnapshotBuffer::new(self.buffer.params().clone());
+        self.view = View::default();
+        self.selection.clear();
+        self.groups.clear();
+        self.markers.clear();
+        self.dying.clear();
+        self.flashes.clear();
+        self.shot_starts.clear();
+        // The server forgot who was watching paths.
+        self.show_paths = false;
+        self.paths.clear();
+        Ok(())
+    }
+
     /// One message from the server on seat `seat`.
-    fn handle(&mut self, seat: usize, msg: ServerMsg, now: Instant) {
+    fn handle(&mut self, seat: usize, msg: ServerMsg, now: Instant) -> Result<(), Lost> {
         match msg {
+            ServerMsg::Welcome { .. } => {
+                let Some(welcome) = Welcome::from_msg(&msg) else {
+                    return Ok(());
+                };
+                self.players[seat] = welcome.player;
+                if seat == 0 {
+                    self.new_match(welcome)?;
+                }
+            }
             ServerMsg::Snapshot(s) if seat == 0 => self.push(s, now),
             ServerMsg::Match(state) if seat == 0 => {
                 self.starts_at = match state {
-                    MatchState::Starting { ticks } => {
-                        Some(now + Duration::from_secs_f64(f64::from(ticks) / f64::from(TICK_HZ)))
-                    }
+                    MatchState::Starting { ticks } => Some(now + ticks_time(ticks)),
                     _ => None,
                 };
                 if state != self.match_state {
@@ -252,9 +315,59 @@ impl Game {
                 }
                 self.match_state = state;
             }
+            ServerMsg::Roster(roster) if seat == 0 => {
+                for (at, seat) in self.forfeits_at.iter_mut().zip(&roster.seats) {
+                    *at = match seat.status {
+                        SeatStatus::Away { ticks_left } => Some(now + ticks_time(ticks_left)),
+                        _ => None,
+                    };
+                }
+                self.roster = roster;
+            }
             ServerMsg::DebugPaths { paths, .. } if seat == self.active => self.paths = paths,
             _ => {}
         }
+        Ok(())
+    }
+
+    /// Who is in the match.
+    pub fn roster(&self) -> &Roster {
+        &self.roster
+    }
+
+    /// Seconds until `team`'s dropped-out player forfeits, if they have
+    /// dropped out.
+    pub fn forfeits_in(&self, team: Team, now: Instant) -> Option<f32> {
+        let at = self.forfeits_at[team.player().0 as usize]?;
+        Some(at.saturating_duration_since(now).as_secs_f32())
+    }
+
+    /// Ticks left on the match clock, if there is a time limit.
+    pub fn ticks_left(&self) -> Option<u32> {
+        self.buffer.latest()?.ticks_left
+    }
+
+    /// Before the match: say we are ready, or not after all.
+    pub fn set_ready(&mut self, ready: bool) -> Result<(), Lost> {
+        self.send_all(ClientMsg::Ready(ready))
+    }
+
+    /// Before the match: ask for another map (only blue is listened to).
+    pub fn reroll(&mut self) -> Result<(), Lost> {
+        self.send_all(ClientMsg::Reroll)
+    }
+
+    /// After the match: ask for a rematch, or take that back.
+    pub fn ask_rematch(&mut self, rematch: bool) -> Result<(), Lost> {
+        self.send_all(ClientMsg::Rematch(rematch))
+    }
+
+    /// Sends on every seat we hold (both, in the offline sandbox).
+    fn send_all(&mut self, msg: ClientMsg) -> Result<(), Lost> {
+        for conn in &mut self.conns {
+            conn.send(msg.clone())?;
+        }
+        Ok(())
     }
 
     /// Where the match stands.
@@ -299,7 +412,12 @@ impl Game {
 
     /// The player you're controlling.
     pub fn me(&self) -> PlayerId {
-        self.conns[self.active].player()
+        self.players[self.active]
+    }
+
+    /// The players we hold seats for: one, or both in the offline sandbox.
+    pub fn mine(&self) -> &[PlayerId] {
+        &self.players
     }
 
     pub fn active_seat(&self) -> usize {
@@ -332,7 +450,7 @@ impl Game {
                 if let ServerMsg::Refused { reason } = msg {
                     return Err(Lost(reason));
                 }
-                self.handle(seat, msg, now);
+                self.handle(seat, msg, now)?;
             }
         }
         Ok(())
@@ -363,8 +481,11 @@ impl Game {
     fn prune(&mut self, now: Instant) {
         let me = self.me();
         let view = &self.view;
-        self.selection
-            .retain(|id| view.units.iter().any(|u| u.id == id && u.owner == me));
+        let mine = |id| view.units.iter().any(|u| u.id == id && u.owner == me);
+        self.selection.retain(mine);
+        // The view is empty for a moment at the start of a match; groups
+        // can't have been made yet then.
+        self.groups.retain(mine);
         self.markers
             .retain(|m| now.saturating_duration_since(m.born) < MARKER_LIFETIME);
         self.dying
@@ -445,7 +566,9 @@ impl Game {
             .map(|u| (u.id, u.pos))
     }
 
-    pub fn click_select(&mut self, proj: &Projector, cursor: Vec2, add: bool) {
+    /// A click: selects the unit of yours under the cursor (or nothing).
+    /// Returns that unit.
+    pub fn click_select(&mut self, proj: &Projector, cursor: Vec2, add: bool) -> Option<UnitId> {
         let hit = picking::pick_unit(
             proj,
             self.map.terrain(),
@@ -454,6 +577,47 @@ impl Game {
             &self.picking,
         );
         self.selection.click(hit, add);
+        hit
+    }
+
+    /// A double click on a unit: selects all your units on screen.
+    pub fn select_visible(&mut self, proj: &Projector, viewport: Vec2, add: bool) {
+        self.box_select(proj, ScreenRect::from_corners(Vec2::ZERO, viewport), add);
+    }
+
+    /// `Ctrl+number`: the selection becomes control group `n`.
+    pub fn set_group(&mut self, n: usize) {
+        self.groups.set(n, self.selection.ids());
+    }
+
+    /// A number key: selects control group `n` (with `add`, adds it to the
+    /// selection). Pressed twice quickly, the camera goes to the group. An
+    /// empty group does nothing.
+    pub fn select_group(&mut self, n: usize, add: bool, now: Instant) {
+        let ids = self.groups.get(n).to_vec();
+        if ids.is_empty() {
+            return;
+        }
+        let double = self.groups.tap(n, now);
+        self.selection.set(ids.iter().copied(), add);
+        if double {
+            let at: Vec<Vec2> = self
+                .own_units()
+                .filter(|(id, _)| ids.contains(id))
+                .map(|(_, pos)| pos)
+                .collect();
+            if !at.is_empty() {
+                let center = at.iter().sum::<Vec2>() / at.len() as f32;
+                self.camera.focus = center;
+                self.camera.focus_height = self.map.terrain().height_at(center);
+            }
+        }
+    }
+
+    /// The units in control group `n`.
+    #[cfg(test)]
+    pub fn group(&self, n: usize) -> &[UnitId] {
+        self.groups.get(n)
     }
 
     pub fn box_select(&mut self, proj: &Projector, rect: ScreenRect, add: bool) {
@@ -541,7 +705,7 @@ impl Game {
     pub fn order_battle(&mut self) -> Result<()> {
         let center = self.map.terrain().center();
         for seat in 0..self.conns.len() {
-            let player = self.conns[seat].player();
+            let player = self.players[seat];
             let units = self
                 .view
                 .units
@@ -737,7 +901,7 @@ mod tests {
     use hills_sim::PlayerId;
 
     use crate::conn::{Joining, PendingJoin};
-    use hills_proto::MatchState;
+    use hills_proto::{MatchState, SeatStatus};
     use hills_server::{MatchRules, NetConfig, NetServer, NetTransport};
     use hills_sim::Outcome;
 
@@ -806,6 +970,21 @@ mod tests {
         assert_eq!(red.me(), PlayerId(1));
         // Each camera starts over its own army: blue's in the west.
         assert!(blue.camera.focus.x < -20.0 && red.camera.focus.x > 20.0);
+
+        // Both in the lobby; each sees the other get ready.
+        until(&mut server, &mut [&mut blue, &mut red], "the lobby", |g| {
+            g.iter().all(|g| g.match_state() == MatchState::Lobby)
+        });
+        assert_eq!(red.roster().seat(Team::A).status, SeatStatus::Here);
+        blue.set_ready(true).unwrap();
+        until(
+            &mut server,
+            &mut [&mut blue, &mut red],
+            "blue's ready",
+            |g| g[1].roster().seat(Team::A).ready,
+        );
+        assert_eq!(server.sim().tick(), 0);
+        red.set_ready(true).unwrap();
         until(
             &mut server,
             &mut [&mut blue, &mut red],
@@ -822,11 +1001,34 @@ mod tests {
         });
         assert_eq!(red.starts_in(Instant::now()), None);
         assert_eq!(red.result(), None);
+        until(&mut server, &mut [&mut blue, &mut red], "the clock", |g| {
+            g.iter().all(|g| g.ticks_left().is_some())
+        });
 
         // Red selects and orders its own units, not blue's.
         red.select_all();
         assert_eq!(red.selection.ids().len(), 20);
         assert!(red.order_hold());
+
+        // Control groups: stored, recalled, and a double tap moves the
+        // camera to the group.
+        red.set_group(2);
+        red.selection.clear();
+        let now = Instant::now();
+        red.select_group(5, false, now);
+        assert!(
+            red.selection.ids().is_empty(),
+            "an empty group does nothing"
+        );
+        red.select_group(2, false, now);
+        assert_eq!(red.selection.ids().len(), 20);
+        assert_eq!(red.group(2).len(), 20);
+        red.camera.focus = Vec2::ZERO;
+        red.select_group(2, false, now + Duration::from_millis(100));
+        assert!(
+            red.camera.focus.x > 20.0,
+            "the camera didn't go to the group"
+        );
 
         // Blue closes the game: red wins by forfeit.
         drop(blue);
@@ -837,6 +1039,77 @@ mod tests {
             red.result(),
             Some((Outcome::Won(Team::B), EndReason::Forfeit))
         );
+    }
+
+    /// A rematch through two games: sides swap, each game follows its new
+    /// army onto the new map, and what it knew of the old match is gone.
+    #[test]
+    fn games_follow_a_rematch() {
+        let net = NetServer::bind("127.0.0.1:0".parse().unwrap(), NetConfig::default()).unwrap();
+        let transport = NetTransport::new(net, &[PlayerId(0), PlayerId(1)]);
+        let addr = transport.local_addr().to_string();
+        let mut config = ServerConfig {
+            seed: 11,
+            rules: MatchRules {
+                countdown_ticks: 4,
+                ..MatchRules::networked()
+            },
+            ..ServerConfig::default()
+        };
+        // Short matches that end on time.
+        config.sim.limits.time_limit = 2.0;
+        let mut server = Server::new(config, transport);
+        let mut blue = join(&mut server, &addr);
+        let mut red = join(&mut server, &addr);
+        blue.set_ready(true).unwrap();
+        red.set_ready(true).unwrap();
+        until(&mut server, &mut [&mut blue, &mut red], "the start", |g| {
+            g.iter()
+                .all(|g| g.match_state() == MatchState::Playing && !g.view.units.is_empty())
+        });
+        blue.select_all();
+        blue.set_group(0);
+        until(&mut server, &mut [&mut blue, &mut red], "the end", |g| {
+            g.iter().all(|g| g.result().is_some())
+        });
+        assert_eq!(blue.result(), Some((Outcome::Draw, EndReason::TimeUp)));
+        assert_eq!((blue.map_seed, blue.map_version), (11, 0));
+
+        blue.ask_rematch(true).unwrap();
+        until(
+            &mut server,
+            &mut [&mut blue, &mut red],
+            "blue's request",
+            |g| g[1].roster().seat(Team::A).rematch,
+        );
+        assert_eq!(red.map_version, 0);
+        red.ask_rematch(true).unwrap();
+        until(
+            &mut server,
+            &mut [&mut blue, &mut red],
+            "the rematch",
+            |g| {
+                g.iter()
+                    .all(|g| g.map_version == 1 && g.match_state() == MatchState::Playing)
+            },
+        );
+        // Sides swapped, on the next map.
+        assert_eq!((blue.me(), red.me()), (PlayerId(1), PlayerId(0)));
+        assert_eq!((blue.map_seed, red.map_seed), (12, 12));
+        assert_eq!(blue.map.content_hash(), server.sim().map().content_hash());
+        // The game that was blue now looks at the east and commands red's
+        // army; its old selection and groups are gone.
+        assert!(blue.camera.focus.x > 20.0 && red.camera.focus.x < -20.0);
+        assert!(blue.selection.ids().is_empty() && blue.group(0).is_empty());
+        assert_eq!(blue.result(), None);
+        until(&mut server, &mut [&mut blue, &mut red], "the field", |g| {
+            g.iter().all(|g| g.view.units.len() == 40)
+        });
+        blue.select_all();
+        assert_eq!(blue.selection.ids().len(), 20);
+        let mine = blue.view.units.iter().filter(|u| u.owner == PlayerId(1));
+        assert!(mine.clone().count() == 20 && mine.clone().all(|u| u.pos.x > 0.0));
+        assert!(blue.order_hold());
     }
 
     /// A server that goes away ends the game's connection with a reason.

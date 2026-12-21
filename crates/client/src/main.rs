@@ -20,12 +20,14 @@ mod debug_ui;
 mod game;
 mod gpu;
 mod input;
+mod match_ui;
 mod menu;
 mod net;
 mod picking;
 mod render;
 mod screenshot;
 mod selection;
+mod settings;
 
 use std::time::Duration;
 
@@ -37,7 +39,7 @@ const USAGE: &str = "usage: hills                    (the start menu)\n       \
      hills --host [port] [--seed N]\n       \
      hills --join <addr> [--bad-link delay_ms,jitter_ms,loss_pct]\n       \
      hills --screenshot <out.png> [--seed N] [--ticks N] [--camera x,z,dist] [--select-all] \
-     [--paths] [--ui menu|menu-notice|connecting|waiting|starting|over]\n\
+     [--paths] [--ui menu|menu-notice|connecting|waiting|lobby|starting|hud|away|over|rematch]\n\
      all windowed modes also take --no-vsync";
 
 /// Default scene for `--screenshot`: 3 s after the opening orders.
@@ -114,7 +116,7 @@ fn main() -> Result<()> {
             "--ui" => {
                 let name = value("--ui")?;
                 ui = Some(screenshot::UiShot::parse(&name).with_context(|| {
-                    format!("--ui takes menu, menu-notice, connecting, waiting, starting or over, not {name:?}")
+                    format!("--ui takes {}, not {name:?}", screenshot::UI_SHOTS)
                 })?);
             }
             "--no-vsync" => vsync = false,

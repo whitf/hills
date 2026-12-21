@@ -2,8 +2,7 @@
 
 use glam::Vec3;
 use hills_net::NetStats;
-use hills_proto::EndReason;
-use hills_sim::{Outcome, SimConfig, Team};
+use hills_sim::SimConfig;
 
 use crate::app::Opponent;
 
@@ -309,77 +308,11 @@ impl TuningPanel {
     }
 }
 
-/// What the player chose on the match-over banner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OverChoice {
-    None,
-    Restart,
-    Leave,
-}
-
-fn team_name(team: Team) -> &'static str {
-    match team {
-        Team::A => "Blue",
-        Team::B => "Red",
-    }
-}
-
-/// The match-over banner. Offering "Restart" only makes sense offline.
-pub fn match_over(
-    ctx: &egui::Context,
-    outcome: Outcome,
-    reason: EndReason,
-    me: Option<Team>,
-    can_restart: bool,
-) -> OverChoice {
-    let text = match outcome {
-        Outcome::Ongoing => return OverChoice::None,
-        Outcome::Draw => "Draw".to_string(),
-        Outcome::Won(team) => {
-            let you = if me == Some(team) {
-                "you win"
-            } else {
-                "you lose"
-            };
-            format!("{} wins ({you})", team_name(team))
-        }
-    };
-    let mut choice = OverChoice::None;
-    egui::Window::new("Match over")
-        .anchor(egui::Align2::CENTER_TOP, [0.0, 40.0])
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.heading(text);
-            match (reason, outcome) {
-                (EndReason::Forfeit, Outcome::Won(team)) => {
-                    ui.label(format!("{} left the match.", team_name(team.opponent())));
-                }
-                (EndReason::TimeUp, Outcome::Won(_)) => {
-                    ui.label("Time is up. The army with more health left wins.");
-                }
-                (EndReason::TimeUp, _) => {
-                    ui.label("Time is up, with both armies equally healthy.");
-                }
-                _ => {}
-            }
-            ui.horizontal(|ui| {
-                if can_restart && ui.button("Restart").clicked() {
-                    choice = OverChoice::Restart;
-                }
-                if ui.button("Back to menu").clicked() {
-                    choice = OverChoice::Leave;
-                }
-            });
-        });
-    choice
-}
-
 /// A plain line of status at the top of the screen (waiting, countdown).
 pub fn status(ctx: &egui::Context, lines: &[String]) {
     egui::Window::new("status")
         .title_bar(false)
-        .anchor(egui::Align2::CENTER_TOP, [0.0, 40.0])
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 52.0])
         .resizable(false)
         .show(ctx, |ui| {
             for (i, line) in lines.iter().enumerate() {

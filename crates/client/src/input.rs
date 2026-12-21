@@ -6,6 +6,7 @@
 //! uses them unconverted. Only the egui drag-box drawing converts to points.
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use glam::Vec2;
 use winit::keyboard::KeyCode;
@@ -16,6 +17,7 @@ pub struct InputState {
     pub cursor: Option<Vec2>,
     pub keys: HashSet<KeyCode>,
     pub shift: bool,
+    pub ctrl: bool,
     /// Where the current left-button drag started.
     pub drag_start: Option<Vec2>,
     /// Scroll notches since the last frame; positive zooms in.
@@ -25,6 +27,45 @@ pub struct InputState {
 
 /// A left-button press and release closer than this is a click, not a drag.
 pub const DRAG_THRESHOLD_PX: f32 = 5.0;
+/// Two clicks this close in time and place are a double click.
+pub const DOUBLE_CLICK: Duration = Duration::from_millis(350);
+pub const DOUBLE_CLICK_PX: f32 = 6.0;
+
+/// Tells double clicks from single ones.
+#[derive(Default)]
+pub struct ClickTracker {
+    last: Option<(Vec2, Instant)>,
+}
+
+impl ClickTracker {
+    /// Notes a click. True if it is the second of a double click; a third
+    /// click then starts over.
+    pub fn click(&mut self, at: Vec2, now: Instant) -> bool {
+        let double = self.last.is_some_and(|(pos, when)| {
+            pos.distance(at) <= DOUBLE_CLICK_PX
+                && now.saturating_duration_since(when) <= DOUBLE_CLICK
+        });
+        self.last = (!double).then_some((at, now));
+        double
+    }
+}
+
+/// The control group of a number key: `1` is group 0, `9` group 8.
+pub fn group_key(code: KeyCode) -> Option<usize> {
+    [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ]
+    .iter()
+    .position(|&k| k == code)
+}
 
 impl InputState {
     pub fn cursor_moved(&mut self, x: f64, y: f64) {
@@ -156,5 +197,26 @@ mod tests {
         assert_eq!(input.pan(Vec2::new(800.0, 600.0), 6.0), Vec2::ZERO);
         input.keys.insert(KeyCode::ArrowLeft);
         assert_eq!(input.pan(Vec2::new(800.0, 600.0), 6.0), Vec2::NEG_X);
+    }
+
+    #[test]
+    fn double_clicks_are_close_in_time_and_place() {
+        let mut c = ClickTracker::default();
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let at = Vec2::new(100.0, 100.0);
+        assert!(!c.click(at, t));
+        assert!(c.click(at + Vec2::new(3.0, 0.0), t + ms(200)));
+        assert!(!c.click(at, t + ms(300)), "a third click starts over");
+        assert!(!c.click(at, t + ms(900)), "too slow");
+        assert!(!c.click(at + Vec2::new(40.0, 0.0), t + ms(1000)), "too far");
+    }
+
+    #[test]
+    fn number_keys_are_groups() {
+        assert_eq!(group_key(KeyCode::Digit1), Some(0));
+        assert_eq!(group_key(KeyCode::Digit9), Some(8));
+        assert_eq!(group_key(KeyCode::Digit0), None);
+        assert_eq!(group_key(KeyCode::KeyA), None);
     }
 }

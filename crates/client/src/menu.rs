@@ -2,6 +2,8 @@
 
 use hills_net::DEFAULT_PORT;
 
+use crate::settings::Settings;
+
 /// What the menu remembers between frames.
 pub struct MenuState {
     /// The address box for joining.
@@ -12,13 +14,29 @@ pub struct MenuState {
     pub notice: Option<String>,
 }
 
-impl Default for MenuState {
-    fn default() -> Self {
+impl From<&Settings> for MenuState {
+    fn from(settings: &Settings) -> Self {
         Self {
-            join_addr: "127.0.0.1".into(),
-            host_port: DEFAULT_PORT.to_string(),
+            join_addr: settings.join_addr.clone(),
+            host_port: settings.host_port.clone(),
             notice: None,
         }
+    }
+}
+
+impl MenuState {
+    /// What to remember of the menu for the next run.
+    pub fn settings(&self) -> Settings {
+        Settings {
+            join_addr: self.join_addr.clone(),
+            host_port: self.host_port.clone(),
+        }
+    }
+}
+
+impl Default for MenuState {
+    fn default() -> Self {
+        Self::from(&Settings::default())
     }
 }
 
@@ -81,9 +99,10 @@ pub fn show(ctx: &egui::Context, state: &mut MenuState) -> Option<MenuChoice> {
     choice
 }
 
-/// The screen shown while a join is in progress. Returns `true` when
-/// "Cancel" is clicked.
-pub fn connecting(ctx: &egui::Context, addr: &str) -> bool {
+/// The screen shown while a join is in progress. `full`: the server said
+/// the match is full and we are trying again. Returns `true` when "Cancel"
+/// is clicked.
+pub fn connecting(ctx: &egui::Context, addr: &str, full: bool) -> bool {
     let mut cancel = false;
     egui::Window::new("Joining")
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -94,6 +113,9 @@ pub fn connecting(ctx: &egui::Context, addr: &str) -> bool {
                 ui.spinner();
                 ui.label(format!("Connecting to {addr}…"));
             });
+            if full {
+                ui.label("The match is full. Trying again for a moment…");
+            }
             cancel = ui.button("Cancel").clicked();
         });
     cancel
