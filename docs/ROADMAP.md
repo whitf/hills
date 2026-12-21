@@ -14,6 +14,18 @@ branch before work starts.
 | M5 | Deathmatch, complete | Match flow (lobby → countdown → fight → result), HUD, control groups, audio, polish. |
 | Later | | More modes, fog of war, replays, ranked/matchmaking. |
 
+## After 1.0
+
+- **Different units.** 1.0 has one unit, the horse archer. Later there
+  will be more kinds, and players will choose which to bring and mix them
+  in one army. Like the choice of map, this gives players many more ways
+  to play a match. It needs: a stat block per unit kind (today there is
+  one `UnitStats` for everyone), a way to pick an army before the match
+  (the lobby), models and sounds per kind, an AI that knows the kinds,
+  and control over mixed groups (select by kind). To be designed: which
+  kinds, what each is good against, and whether armies are bought from a
+  budget.
+
 ## Todo (not yet in a milestone)
 
 - Group hotkeys for the selected units:

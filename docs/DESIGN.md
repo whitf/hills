@@ -16,6 +16,10 @@ ground makes your shots hit harder.
   (`MatchLimits::time_limit`): when time is up, the side whose living
   units have more HP in total wins, and equal HP is a draw.
 
+After 1.0, more unit kinds are planned, which players mix and match in
+their armies (see the roadmap). Until then every unit is the same horse
+archer, and the rules below assume it.
+
 Future modes (not in scope yet): king of the hill (hold a summit), escort,
 capture points, fog of war, best-of-N rounds.
 

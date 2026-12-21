@@ -4,8 +4,12 @@
 #
 #   assets/build.sh            # all models
 #   assets/build.sh unit tower # just these
+#   assets/build.sh sounds     # assets/sounds/*.wav (python3 with numpy, no Blender)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ "${1:-}" = sounds ]; then
+    exec python3 "$here/src/sounds.py"
+fi
 if command -v blender >/dev/null 2>&1; then
     blender=(blender)
 else

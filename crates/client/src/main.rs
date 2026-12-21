@@ -14,6 +14,7 @@
 //! ```
 
 mod app;
+mod audio;
 mod camera;
 mod conn;
 mod debug_ui;

@@ -201,9 +201,17 @@ with two local seats (or one local seat and an AI seat).
   army's units and HP, the clock, the selection count), the lobby before
   a network match and the result after any match. They return what the
   player clicked; the window sends it.
+- Sound (`audio.rs`, `kira`): `Game` queues a `Cue` for each thing worth
+  hearing (events in the view as render time passes them, orders sent,
+  the countdown, the result) and the window plays them once a frame.
+  Battle sounds are placed by the camera: quieter the farther it is from
+  them, panned by where they are across the view; at most three of one
+  kind start within 60 ms, so a volley isn't twenty copies of one sound.
+  The numbers are in `AudioParams`. No audio device, no sound; nothing
+  else changes. Headless paths (tests, `--screenshot`) never open one.
 - Control groups (`selection.rs`) exist only in the client. The server
   sees ordinary commands.
-- `settings.rs` keeps the menu's last address and port in a small text
+- `settings.rs` keeps the menu's last address, port and volume in a small text
   file in the user's config directory.
 - Tuning, restart, path drawing and seat switching are debug tools for
   offline play. They are hidden in network matches, where the server
@@ -240,6 +248,6 @@ and `winit` we can use.
 | `pollster` | 1 | client |
 | `renet` | 2 | server, client |
 | `pathfinding` | 4 | sim |
-| `kira` | 0.12 | client (later) |
+| `kira` | 0.12 (`cpal`, `wav`, `pcm` features only) | client |
 | `log` + `env_logger` | | all binaries |
 | `anyhow` | 1 | binaries only (libraries use typed errors) |

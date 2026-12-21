@@ -10,6 +10,8 @@ pub struct MenuState {
     pub join_addr: String,
     /// The port box for hosting.
     pub host_port: String,
+    /// Sound volume, 0 to 1.
+    pub volume: f32,
     /// Why the last match or attempt ended, shown until the next one.
     pub notice: Option<String>,
 }
@@ -19,6 +21,7 @@ impl From<&Settings> for MenuState {
         Self {
             join_addr: settings.join_addr.clone(),
             host_port: settings.host_port.clone(),
+            volume: settings.volume,
             notice: None,
         }
     }
@@ -30,6 +33,7 @@ impl MenuState {
         Settings {
             join_addr: self.join_addr.clone(),
             host_port: self.host_port.clone(),
+            volume: self.volume,
         }
     }
 }
@@ -92,11 +96,23 @@ pub fn show(ctx: &egui::Context, state: &mut MenuState) -> Option<MenuChoice> {
                 "The host's address, like 192.168.1.20 (port {DEFAULT_PORT} unless given)."
             ));
             ui.separator();
+            volume_slider(ui, &mut state.volume);
+            ui.separator();
             if ui.button("Quit").clicked() {
                 choice = Some(MenuChoice::Quit);
             }
         });
     choice
+}
+
+/// The sound volume slider, shown as a percentage.
+pub fn volume_slider(ui: &mut egui::Ui, volume: &mut f32) {
+    ui.horizontal(|ui| {
+        ui.label("Sound");
+        let mut percent = (*volume * 100.0).round();
+        ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix("%"));
+        *volume = percent / 100.0;
+    });
 }
 
 /// The screen shown while a join is in progress. `full`: the server said

@@ -24,6 +24,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
+use crate::audio::Audio;
 use crate::camera::Projector;
 use crate::conn::{Joining, PendingJoin};
 use crate::debug_ui::{self, DebugStats, DebugToggles, FpsCounter, OfflineToggles, TuningPanel};
@@ -32,7 +33,7 @@ use crate::gpu::{self, Gpu};
 use crate::input::{ClickMode, ClickTracker, DRAG_THRESHOLD_PX, InputState, group_key};
 use crate::match_ui::{self, Hud, Lobby, LobbyChoice, MatchResult, ResultChoice};
 use crate::menu::{self, MenuChoice, MenuState};
-use crate::render::{Renderer, Scene};
+use crate::render::{Renderer, Scene, mesh};
 use crate::selection::ScreenRect;
 use crate::settings::Settings;
 
@@ -230,6 +231,9 @@ struct Running {
     input: InputState,
     click_mode: ClickMode,
     clicks: ClickTracker,
+    audio: Audio,
+    /// The volume changed and hasn't been saved yet.
+    volume_unsaved: bool,
     /// Whether the crosshair cursor is showing.
     crosshair: bool,
     fps: FpsCounter,
@@ -356,11 +360,14 @@ impl Running {
                 ..Default::default()
             },
         );
+        let settings = Settings::load();
         let mut running = Self {
             session: None,
             joining: None,
             attempt: None,
-            menu: MenuState::from(&Settings::load()),
+            audio: Audio::new(&mesh::assets_dir(), settings.volume),
+            volume_unsaved: false,
+            menu: MenuState::from(&settings),
             egui_renderer,
             egui_state,
             egui_ctx,
@@ -460,6 +467,19 @@ impl Running {
         });
         self.menu.notice = None;
         Ok(())
+    }
+
+    /// Applies the volume slider, and saves the setting once the slider
+    /// is let go.
+    fn follow_volume(&mut self) {
+        if self.menu.volume != self.audio.volume() {
+            self.audio.set_volume(self.menu.volume);
+            self.volume_unsaved = true;
+        }
+        if self.volume_unsaved && !self.egui_ctx.input(|i| i.pointer.any_down()) {
+            self.volume_unsaved = false;
+            self.menu.settings().save();
+        }
     }
 
     /// The match on screen got a new map (a re-roll or a rematch): the
@@ -662,6 +682,7 @@ impl Running {
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
         self.fps.tick(dt);
+        self.follow_volume();
 
         // A join in progress: has the server answered?
         if let Some(pending) = self.joining.take() {
@@ -764,6 +785,10 @@ impl Running {
         let pan = self.input.pan(viewport, game.camera.params.edge_pan_px);
         game.camera.update(dt, pan, game.map.terrain());
         game.update_view(now);
+        let listener = game.listener();
+        for cue in game.take_cues() {
+            self.audio.play(cue, listener, now);
+        }
         let proj = Projector::new(&game.camera, viewport);
         if game.selection.ids().is_empty() {
             self.click_mode.cancel();
@@ -862,6 +887,7 @@ impl Running {
                     shadows: &mut game.shadows,
                     wireframe: &mut game.wireframe,
                     wireframe_supported,
+                    volume: &mut self.menu.volume,
                     leave: &mut leave,
                     offline: next_opponent.as_deref_mut().map(|opponent| OfflineToggles {
                         paths: &mut show_paths,

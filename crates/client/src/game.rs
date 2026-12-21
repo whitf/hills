@@ -17,6 +17,7 @@ use hills_sim::{
 
 use crate::conn::{Connection, Lost, Welcome};
 
+use crate::audio::{Cue, Listener, Sound};
 use crate::camera::{CameraParams, Projector, RtsCamera};
 use crate::net::{ClockParams, SnapshotBuffer, View, ViewUnit};
 use crate::picking::{self, PickParams};
@@ -127,6 +128,10 @@ pub struct Game {
     match_state: MatchState,
     /// When a counted-down start is due.
     starts_at: Option<Instant>,
+    /// The last second of the countdown that was sounded.
+    counted: Option<u32>,
+    /// Sounds for what happened since they were last taken.
+    cues: Vec<Cue>,
     pub buffer: SnapshotBuffer,
     pub view: View,
     pub camera: RtsCamera,
@@ -245,6 +250,8 @@ impl Game {
             forfeits_at: [None; 2],
             match_state: MatchState::Playing,
             starts_at: None,
+            counted: None,
+            cues: Vec::new(),
             buffer: SnapshotBuffer::new(clock),
             view: View::default(),
             camera,
@@ -312,6 +319,7 @@ impl Game {
                 };
                 if state != self.match_state {
                     log::info!("match: {state:?}");
+                    self.sound_for_state(state);
                 }
                 self.match_state = state;
             }
@@ -328,6 +336,41 @@ impl Game {
             _ => {}
         }
         Ok(())
+    }
+
+    /// The sound of the match moving to `state`.
+    fn sound_for_state(&mut self, state: MatchState) {
+        let sound = match (self.match_state, state) {
+            (MatchState::Starting { .. }, MatchState::Playing) => Sound::Start,
+            (_, MatchState::Over { outcome, .. }) => match (outcome, self.players.as_slice()) {
+                (Outcome::Won(team), [me]) if me.team() == Some(team) => Sound::Win,
+                (Outcome::Won(_), [_]) => Sound::Lose,
+                // A draw, or both sides are ours.
+                _ => Sound::Draw,
+            },
+            _ => return,
+        };
+        self.cue(sound, None);
+    }
+
+    fn cue(&mut self, sound: Sound, at: Option<Vec2>) {
+        // Nobody may be listening (screenshots, tests): don't pile up.
+        if self.cues.len() < 256 {
+            self.cues.push(Cue { sound, at });
+        }
+    }
+
+    /// The sounds queued since the last call.
+    pub fn take_cues(&mut self) -> Vec<Cue> {
+        std::mem::take(&mut self.cues)
+    }
+
+    /// Where sounds are heard from.
+    pub fn listener(&self) -> Listener {
+        Listener {
+            focus: self.camera.focus,
+            distance: self.camera.distance,
+        }
     }
 
     /// Who is in the match.
@@ -461,18 +504,46 @@ impl Game {
     pub fn update_view(&mut self, now: Instant) {
         let prev = std::mem::take(&mut self.view);
         self.view = self.buffer.sample(now);
+        let mut cues = Vec::new();
+        // A unit that just died is only in the previous view.
+        let pos = |view: &View, id: UnitId| view.units.iter().find(|u| u.id == id).map(|u| u.pos);
         for e in &self.view.events {
             match *e {
                 Event::Died { unit } => {
                     if let Some(u) = prev.units.iter().find(|u| u.id == unit) {
+                        cues.push((Sound::Death, u.pos));
                         self.dying.push(Dying {
                             unit: u.clone(),
                             born: now,
                         });
                     }
                 }
-                Event::Hit { target, .. } => self.flashes.push((target, now)),
-                _ => {}
+                Event::Hit { target, .. } => {
+                    self.flashes.push((target, now));
+                    if let Some(at) = pos(&self.view, target).or_else(|| pos(&prev, target)) {
+                        cues.push((Sound::Hit, at));
+                    }
+                }
+                Event::Fired { unit, .. } => {
+                    if let Some(at) = pos(&self.view, unit).or_else(|| pos(&prev, unit)) {
+                        cues.push((Sound::Shot, at));
+                    }
+                }
+                Event::Missed { .. } => {}
+            }
+        }
+        for (sound, at) in cues {
+            self.cue(sound, Some(at));
+        }
+        // The countdown: a tick as each second begins.
+        let second = self
+            .starts_in(now)
+            .map(|s| s.ceil() as u32)
+            .filter(|&s| s >= 1);
+        if second != self.counted {
+            self.counted = second;
+            if second.is_some() {
+                self.cue(Sound::Tick, None);
             }
         }
         self.prune(now);
@@ -651,9 +722,13 @@ impl Game {
             return false;
         }
         let cmd = make(self.selection.ids().to_vec());
-        self.conns[self.active]
+        let sent = self.conns[self.active]
             .send(ClientMsg::Command(cmd))
-            .is_ok()
+            .is_ok();
+        if sent {
+            self.cue(Sound::Ack, None);
+        }
+        sent
     }
 
     fn mark(&mut self, kind: MarkerKind, now: Instant) {
@@ -1001,6 +1076,12 @@ mod tests {
         });
         assert_eq!(red.starts_in(Instant::now()), None);
         assert_eq!(red.result(), None);
+        // The countdown ticked and the start sounded, from nowhere in
+        // particular.
+        let heard = red.take_cues();
+        for sound in [Sound::Tick, Sound::Start] {
+            assert!(heard.contains(&Cue { sound, at: None }), "no {sound:?}");
+        }
         until(&mut server, &mut [&mut blue, &mut red], "the clock", |g| {
             g.iter().all(|g| g.ticks_left().is_some())
         });
@@ -1009,6 +1090,13 @@ mod tests {
         red.select_all();
         assert_eq!(red.selection.ids().len(), 20);
         assert!(red.order_hold());
+        assert_eq!(
+            red.take_cues(),
+            [Cue {
+                sound: Sound::Ack,
+                at: None
+            }]
+        );
 
         // Control groups: stored, recalled, and a double tap moves the
         // camera to the group.
@@ -1039,6 +1127,7 @@ mod tests {
             red.result(),
             Some((Outcome::Won(Team::B), EndReason::Forfeit))
         );
+        assert!(red.take_cues().iter().any(|c| c.sound == Sound::Win));
     }
 
     /// A rematch through two games: sides swap, each game follows its new
@@ -1149,11 +1238,38 @@ mod tests {
                 .collect()
         };
         let start = red(&server);
-        let game = Game::connect(conns, || server.tick()).expect("connect");
+        let mut game = Game::connect(conns, || server.tick()).expect("connect");
         assert_eq!(game.me(), PlayerId(0));
         for _ in 0..40 {
             server.tick();
         }
         assert_ne!(red(&server), start, "the AI didn't move red");
+
+        // Blue stands still and the AI wins: the fight is heard where it
+        // happens, and the loss at the end.
+        let mut heard = Vec::new();
+        for _ in 0..6000 {
+            server.tick();
+            game.poll(Instant::now()).unwrap();
+            if let Some(s) = game.buffer.latest() {
+                // Step the view a snapshot at a time, as fast as the server
+                // ticks, by pretending each arrives a tick after the last.
+                let at = Instant::now() + Duration::from_secs(3600) + super::ticks_time(s.tick);
+                game.update_view(at);
+            }
+            heard.extend(game.take_cues());
+            if game.result().is_some() {
+                break;
+            }
+        }
+        assert_eq!(game.result().map(|r| r.0), Some(Outcome::Won(Team::B)));
+        for sound in [Sound::Shot, Sound::Hit, Sound::Death] {
+            let cue = heard.iter().find(|c| c.sound == sound);
+            let at = cue.unwrap_or_else(|| panic!("no {sound:?}")).at;
+            assert!(at.is_some(), "{sound:?} has no place");
+        }
+        // (The result arrives a moment before the view shows the last
+        // deaths, so it isn't the last thing heard.)
+        assert!(heard.iter().any(|c| c.sound == Sound::Lose));
     }
 }
