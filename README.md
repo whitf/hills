@@ -10,6 +10,7 @@ server-authoritative.
 - [Game design](docs/DESIGN.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Roadmap](docs/ROADMAP.md)
+- [Known issues](docs/KNOWN_ISSUES.md)
 
 ## Build
 
